@@ -24,6 +24,7 @@ Supported fingerprint sensors:
 | Driver | USB ID | Sensor | Notes |
 |---|---|---|---|
 | `goodix533c` | `27C6:533C` | Goodix `GF5288` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK (Windows Hello dual-boot) |
+| `focaltech_moc` | `2808:A959` | FocalTech `FT9349` ESS | Match-on-Chip (12 stages, 10 hardware slots, dual-boot safe via per-UID `0xA8` delete; `ntidctl slots` / `delete-slot`) |
 
 #### Boot Arguments
 - `-ntidoff` to disable NativeTouchID

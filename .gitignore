@@ -3,6 +3,7 @@ DerivedData
 xcuserdata
 *.xcworkspace
 build/
+dist/
 /MacKernelSDK
 /Lilu.kext
 __pycache__/
