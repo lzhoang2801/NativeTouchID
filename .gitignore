@@ -7,3 +7,4 @@ build/
 /Lilu.kext
 __pycache__/
 *.pyc
+research/

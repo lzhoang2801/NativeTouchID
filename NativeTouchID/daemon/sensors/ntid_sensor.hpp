@@ -33,6 +33,8 @@ struct NTIDSensorDescriptor {
     uint32_t capabilities {0};
     uint32_t enrollSamples {12};
     const char *serialFallback {"NTID0000000000000001"};
+    // Optional IOService class name for non-USB sensors discovered through IOKit.
+    const char *ioKitServiceName {nullptr};
 };
 
 struct NTIDSensorInitOptions {
@@ -72,6 +74,10 @@ struct NTIDSensorCallbacks {
     std::function<void(uint64_t opId, uint32_t uid, const uint8_t uuid[16], const std::vector<uint8_t> *updatedBlob)>
         onMatchResult;
     std::function<void(uint64_t opId)> onNoMatch;
+    // Optional fatal-error notification for drivers whose active operation
+    // cannot continue (session/transport failure, sleep cleanup). Drivers
+    // must not send callbacks for an operation after this has fired.
+    std::function<void(uint64_t opId, const std::string &reason)> onOperationFailed;
     std::function<void(const std::string &message)> onLog;
 };
 
@@ -123,6 +129,10 @@ public:
         (void)replyOut;
         return false;
     }
+
+    // Allows CLI standalone tools to honor the same --opt driver options as
+    // daemon-mode open() without requiring a hardware session first.
+    virtual void setDriverOptions(const NTIDSensorInitOptions &options) { (void)options; }
 
     virtual bool probeHardwareSummary(std::string &summaryOut, std::string *errorOut = nullptr) const {
         if (!probe(&summaryOut)) {

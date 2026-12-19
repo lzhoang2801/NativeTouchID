@@ -37,6 +37,23 @@
 			<key>IOUserClientClass</key>
 			<string>NativeTouchIDUserClient</string>
 		</dict>
+		<key>com.lzhoang2801.NativeTouchID.GXFP5130</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>IOClass</key>
+			<string>GXFP5130Service</string>
+			<key>IOMatchCategory</key>
+			<string>com.lzhoang2801.NativeTouchID.GXFP5130</string>
+			<key>IOProviderClass</key>
+			<string>IOService</string>
+			<key>IONameMatch</key>
+			<array>
+				<string>GXFP5130</string>
+			</array>
+			<key>IOUserClientClass</key>
+			<string>GXFP5130UserClient</string>
+		</dict>
 	</dict>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 lzhoang2801. All rights reserved.</string>

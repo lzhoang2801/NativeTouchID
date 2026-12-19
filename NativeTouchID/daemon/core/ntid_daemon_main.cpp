@@ -90,14 +90,21 @@ static CFRef<CFMutableDictionaryRef> createUSBDeviceMatching(uint16_t vendorID, 
 
 struct NTIDDaemonController;
 
-struct NTIDUsbWatch {
+struct NTIDDeviceWatch {
     NTIDDaemonController *controller {nullptr};
     std::string driverID;
     uint16_t vendorID {0};
     uint16_t productID {0};
+    std::string serviceName;
     io_iterator_t matchIter {IO_OBJECT_NULL};
     io_iterator_t termIter {IO_OBJECT_NULL};
 };
+
+static CFRef<CFMutableDictionaryRef> createWatchMatching(const NTIDDeviceWatch &watch) {
+    if (!watch.serviceName.empty())
+        return CFRef<CFMutableDictionaryRef>(IOServiceMatching(watch.serviceName.c_str()));
+    return createUSBDeviceMatching(watch.vendorID, watch.productID);
+}
 
 struct NTIDDaemonController {
     NTIDKernelClient *kernelClient {nullptr};
@@ -106,7 +113,7 @@ struct NTIDDaemonController {
     dispatch_queue_t lifecycleQueue {nullptr};
     dispatch_semaphore_t stopSem {nullptr};
     IONotificationPortRef usbNotifyPort {nullptr};
-    std::vector<std::unique_ptr<NTIDUsbWatch>> watches;
+    std::vector<std::unique_ptr<NTIDDeviceWatch>> watches;
 
     std::atomic<bool> shutdownRequested {false};
     bool shutdownDone {false};
@@ -199,6 +206,9 @@ struct NTIDDaemonController {
             rawResponder->handleSensorMatch(uid, uuid, std::move(blobCopy), opId);
         };
         cbs.onNoMatch = [rawResponder](uint64_t opId) { rawResponder->handleSensorNoMatch(opId); };
+        cbs.onOperationFailed = [rawResponder](uint64_t opId, const std::string &reason) {
+            rawResponder->handleSensorOperationFailed(reason, opId);
+        };
         cbs.onLog = [verbose = cfg.verbose](const std::string &msg) {
             if (verbose)
                 fprintf(stderr, "%s\n", msg.c_str());
@@ -271,7 +281,7 @@ struct NTIDDaemonController {
         for (const auto &watch : watches) {
             if (sessionActive || shutdownRequested.load())
                 break;
-            CFRef<CFMutableDictionaryRef> matching = createUSBDeviceMatching(watch->vendorID, watch->productID);
+            CFRef<CFMutableDictionaryRef> matching = createWatchMatching(*watch);
             if (!matching)
                 continue;
             io_iterator_t iter = IO_OBJECT_NULL;
@@ -290,7 +300,7 @@ struct NTIDDaemonController {
         }
     }
 
-    void handleMatched(NTIDUsbWatch *watch, io_iterator_t iter) {
+    void handleMatched(NTIDDeviceWatch *watch, io_iterator_t iter) {
         const std::string driverID = watch->driverID;
         const uint16_t vendorID = watch->vendorID;
         const uint16_t productID = watch->productID;
@@ -329,15 +339,57 @@ struct NTIDDaemonController {
     }
 
     static void onUsbMatched(void *refCon, io_iterator_t iter) {
-        auto *watch = static_cast<NTIDUsbWatch *>(refCon);
+        auto *watch = static_cast<NTIDDeviceWatch *>(refCon);
         if (watch && watch->controller)
             watch->controller->handleMatched(watch, iter);
     }
 
     static void onUsbTerminated(void *refCon, io_iterator_t iter) {
-        auto *watch = static_cast<NTIDUsbWatch *>(refCon);
+        auto *watch = static_cast<NTIDDeviceWatch *>(refCon);
         if (watch && watch->controller)
             watch->controller->handleTerminated(iter);
+    }
+
+    bool addWatch(const std::string &driverID, uint16_t vendorID, uint16_t productID, const std::string &serviceName) {
+        auto watch = std::make_unique<NTIDDeviceWatch>();
+        watch->controller = this;
+        watch->driverID = driverID;
+        watch->vendorID = vendorID;
+        watch->productID = productID;
+        watch->serviceName = serviceName;
+
+        CFRef<CFMutableDictionaryRef> matchDict = createWatchMatching(*watch);
+        CFRef<CFMutableDictionaryRef> termDict = createWatchMatching(*watch);
+        if (!matchDict || !termDict)
+            return false;
+
+        kern_return_t krMatch = IOServiceAddMatchingNotification(usbNotifyPort,
+                                                                 kIOFirstMatchNotification,
+                                                                 matchDict.release(),
+                                                                 &onUsbMatched,
+                                                                 watch.get(),
+                                                                 &watch->matchIter);
+        kern_return_t krTerm = IOServiceAddMatchingNotification(usbNotifyPort,
+                                                                kIOTerminatedNotification,
+                                                                termDict.release(),
+                                                                &onUsbTerminated,
+                                                                watch.get(),
+                                                                &watch->termIter);
+        if (krMatch != KERN_SUCCESS || krTerm != KERN_SUCCESS) {
+            if (watch->matchIter != IO_OBJECT_NULL)
+                IOObjectRelease(watch->matchIter);
+            if (watch->termIter != IO_OBJECT_NULL)
+                IOObjectRelease(watch->termIter);
+            return false;
+        }
+
+        NTIDDeviceWatch *rawWatch = watch.get();
+        watches.push_back(std::move(watch));
+
+        io_service_t svc = IO_OBJECT_NULL;
+        while ((svc = IOIteratorNext(rawWatch->termIter)) != IO_OBJECT_NULL)
+            IOObjectRelease(svc);
+        return true;
     }
 
     bool startWatching(const std::vector<NTIDSensorDescriptor> &targets) {
@@ -352,48 +404,14 @@ struct NTIDDaemonController {
             for (const NTIDUSBMatchID &matchID : desc.usbMatches) {
                 if (matchID.vendorID == 0 || matchID.productID == 0)
                     continue;
-                auto watch = std::make_unique<NTIDUsbWatch>();
-                watch->controller = this;
-                watch->driverID = desc.id;
-                watch->vendorID = matchID.vendorID;
-                watch->productID = matchID.productID;
-
-                CFRef<CFMutableDictionaryRef> matchDict = createUSBDeviceMatching(matchID.vendorID, matchID.productID);
-                CFRef<CFMutableDictionaryRef> termDict = createUSBDeviceMatching(matchID.vendorID, matchID.productID);
-                if (!matchDict || !termDict)
-                    continue;
-
-                kern_return_t krMatch = IOServiceAddMatchingNotification(usbNotifyPort,
-                                                                         kIOFirstMatchNotification,
-                                                                         matchDict.release(),
-                                                                         &onUsbMatched,
-                                                                         watch.get(),
-                                                                         &watch->matchIter);
-                kern_return_t krTerm = IOServiceAddMatchingNotification(usbNotifyPort,
-                                                                        kIOTerminatedNotification,
-                                                                        termDict.release(),
-                                                                        &onUsbTerminated,
-                                                                        watch.get(),
-                                                                        &watch->termIter);
-                if (krMatch != KERN_SUCCESS || krTerm != KERN_SUCCESS) {
-                    if (watch->matchIter != IO_OBJECT_NULL)
-                        IOObjectRelease(watch->matchIter);
-                    if (watch->termIter != IO_OBJECT_NULL)
-                        IOObjectRelease(watch->termIter);
-                    continue;
-                }
-
-                NTIDUsbWatch *rawWatch = watch.get();
-                watches.push_back(std::move(watch));
-
-                io_service_t svc = IO_OBJECT_NULL;
-                while ((svc = IOIteratorNext(rawWatch->termIter)) != IO_OBJECT_NULL)
-                    IOObjectRelease(svc);
+                (void)addWatch(desc.id, matchID.vendorID, matchID.productID, std::string());
             }
+            if (desc.ioKitServiceName && desc.ioKitServiceName[0] != '\0')
+                (void)addWatch(desc.id, 0, 0, desc.ioKitServiceName);
         }
 
         if (watches.empty()) {
-            fprintf(stderr, "[ntid:error] failed to register USB matching notifications\n");
+            fprintf(stderr, "[ntid:error] failed to register device matching notifications\n");
             return false;
         }
 
@@ -401,7 +419,7 @@ struct NTIDDaemonController {
             handleMatched(watches[i].get(), watches[i]->matchIter);
 
         if (!sessionActive && !shutdownRequested.load() && cfg.verbose)
-            fprintf(stderr, "[ntid] waiting for supported USB biometric sensor\n");
+            fprintf(stderr, "[ntid] waiting for supported biometric sensor\n");
         return true;
     }
 
@@ -436,8 +454,8 @@ static void printUsage(const char *prog) {
             "Usage: %s [options]\n"
             "  --sensor auto|<id>              Select sensor driver (default: auto)\n"
             "  --opt <key>=<value>             Pass driver-specific option (repeatable)\n"
-            "  --list-sensors                  List registered drivers and live USB presence\n"
-            "  --probe-only                    Read-only probe of attached biometric sensor\n"
+            "  --list-sensors                  List registered drivers and live sensor presence\n"
+            "  --probe-only                    Read-only probe of attached biometric sensor (use --sensor <id> for ACPI)\n"
             "  --tool <name> [arg]             Run driver-specific standalone utility\n"
             "  --verbose, -v                   Enable diagnostic logging\n",
             prog);
@@ -448,7 +466,7 @@ static std::unique_ptr<INTIDSensorDriver> selectStandaloneSensor(const std::stri
     if (sensorChoice == "auto") {
         auto drv = NTIDSensorRegistry::shared().autoSelect();
         if (!drv && errorOut)
-            *errorOut = "no supported USB biometric sensor detected";
+            *errorOut = "no supported biometric sensor detected";
         return drv;
     }
     auto drv = NTIDSensorRegistry::shared().createByID(sensorChoice);
@@ -516,6 +534,8 @@ int main(int argc, char *argv[]) {
     if (!toolName.empty()) {
         std::string output, err;
         auto drv = selectStandaloneSensor(sensorChoice, &err);
+        if (drv)
+            drv->setDriverOptions(sensorOpts);
         if (!drv || !drv->runStandaloneTool(toolName, toolArg, output, &err)) {
             fprintf(stderr, "[ntid:error] tool '%s' failed: %s\n", toolName.c_str(), err.c_str());
             return 1;
@@ -533,7 +553,9 @@ int main(int argc, char *argv[]) {
 
     std::vector<NTIDSensorDescriptor> watchedSensors;
     for (const auto &entry : NTIDSensorRegistry::shared().entries()) {
-        if (entry.desc.usbMatches.empty())
+        const bool hasUsb = !entry.desc.usbMatches.empty();
+        const bool hasService = entry.desc.ioKitServiceName && entry.desc.ioKitServiceName[0] != '\0';
+        if (!hasUsb && !hasService)
             continue;
         if (sensorChoice == "auto" || sensorChoice == entry.desc.id)
             watchedSensors.push_back(entry.desc);

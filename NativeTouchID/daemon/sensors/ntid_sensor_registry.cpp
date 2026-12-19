@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 #include "goodix533c/ntid_sensor_goodix533c.hpp"
+#include "gxfp5130/ntid_sensor_gxfp5130.hpp"
 
 NTIDSensorRegistry &NTIDSensorRegistry::shared() {
     static NTIDSensorRegistry instance;
@@ -20,6 +21,7 @@ NTIDSensorRegistry::NTIDSensorRegistry() { registerBuiltInDrivers(); }
 
 void NTIDSensorRegistry::registerBuiltInDrivers() {
     registerDriver(NTIDGoodix533cSensor::staticDescriptor(), []() { return std::make_unique<NTIDGoodix533cSensor>(); });
+    registerDriver(NTIDGxfp5130Sensor::staticDescriptor(), []() { return std::make_unique<NTIDGxfp5130Sensor>(); });
 }
 
 void NTIDSensorRegistry::registerDriver(const NTIDSensorDescriptor &desc, Factory factory) {
@@ -66,14 +68,15 @@ std::string NTIDSensorRegistry::formatSensorList() const {
                      entry.desc.usbMatches[i].productID);
             usbIds += idBuf;
         }
-        if (usbIds.empty())
-            usbIds = "none";
+        // Keep the token before present=... intact so Tools/install_daemon.sh can
+        // continue to select the first present sensor with awk '$3 == "present=1"'.
+        std::string transport = usbIds.empty() ? "transport=acpi" : ("usb=" + usbIds);
         char line[320];
         snprintf(line,
                  sizeof(line),
-                 "%-14s usb=%s present=%d caps=0x%x (%s)%s%s\n",
+                 "%-14s %s present=%d caps=0x%x (%s)%s%s\n",
                  entry.desc.id,
-                 usbIds.c_str(),
+                 transport.c_str(),
                  present ? 1 : 0,
                  entry.desc.capabilities,
                  entry.desc.displayName,

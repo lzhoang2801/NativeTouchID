@@ -128,6 +128,29 @@ static void closeDispatchFd(dispatch_source_t &source, int &fd) {
     }
 }
 
+static std::vector<std::string> splitControlTokens(const std::string &cmdLine) {
+    std::vector<std::string> tokens;
+    size_t i = 0;
+    while (i < cmdLine.size()) {
+        while (i < cmdLine.size() && isspace(static_cast<unsigned char>(cmdLine[i])))
+            i++;
+        if (i >= cmdLine.size())
+            break;
+        size_t start = i;
+        while (i < cmdLine.size() && !isspace(static_cast<unsigned char>(cmdLine[i])))
+            i++;
+        tokens.emplace_back(cmdLine.substr(start, i - start));
+    }
+    return tokens;
+}
+
+static bool isBridgeControlCommand(const std::vector<std::string> &tokens) {
+    if (tokens.empty())
+        return true;
+    const std::string &cmd = tokens[0];
+    return cmd == "status" || cmd == "sensors" || cmd == "list" || cmd == "clear";
+}
+
 NTIDBridgeResponder::NTIDBridgeResponder(NTIDKernelClient *kernelClient,
                                          INTIDSensorDriver *sensor,
                                          const NTIDResponderConfig &config)
@@ -137,6 +160,7 @@ NTIDBridgeResponder::NTIDBridgeResponder(NTIDKernelClient *kernelClient,
       daemonBootTimeSec_(static_cast<int64_t>(time(nullptr))) {
     queue_ = dispatch_queue_create("com.lzhoang2801.ntid.bridge", DISPATCH_QUEUE_SERIAL);
     dispatch_queue_set_specific(queue_, &kBridgeQueueKey, const_cast<char *>(&kBridgeQueueKey), nullptr);
+    sensorControlQueue_ = dispatch_queue_create("com.lzhoang2801.ntid.sensor-control", DISPATCH_QUEUE_SERIAL);
     rxBuf_.reserve(8192);
 
     const std::string driverID = (sensor_ && sensor_->descriptor().id) ? sensor_->descriptor().id : "";
@@ -151,6 +175,12 @@ NTIDBridgeResponder::~NTIDBridgeResponder() {
         dispatch_sync_f(queue_, nullptr, [](void *) {});
         dispatch_release(queue_);
         queue_ = nullptr;
+    }
+    if (sensorControlQueue_) {
+        dispatch_sync(sensorControlQueue_, ^{
+        });
+        dispatch_release(sensorControlQueue_);
+        sensorControlQueue_ = nullptr;
     }
 }
 
@@ -214,8 +244,42 @@ void NTIDBridgeResponder::sendPlistMessage(CFArrayRef envelope) {
 void NTIDBridgeResponder::resetActiveOp() {
     activeOp_ = ActiveBioOp::None;
     activeOpId_ = 0;
+    activeEnrollUID_ = 0;
+    activeMatchUID_ = 0;
     activeMatchFlags_ = 0;
+    activeAcmLen_ = 0;
+    activeExtendEnrollUID_ = 0;
     memset(activeEnrollUUID_, 0, sizeof(activeEnrollUUID_));
+    memset(activeExtendEnrollUUID_, 0, sizeof(activeExtendEnrollUUID_));
+    memset(activeAcmContext_, 0, sizeof(activeAcmContext_));
+}
+
+void NTIDBridgeResponder::handleSensorOperationFailed(std::string reason, uint64_t opId) {
+    auto sharedReason = std::make_shared<std::string>(std::move(reason));
+    dispatch_async(queue_, ^{
+        onQueueSensorOperationFailed(*sharedReason, opId);
+    });
+}
+
+void NTIDBridgeResponder::onQueueSensorOperationFailed(const std::string &reason, uint64_t opId) {
+    if (stopped_ || activeOp_ == ActiveBioOp::None || opId == 0 || opId != activeOpId_)
+        return;
+    const ActiveBioOp failedOp = activeOp_;
+    logError("operation failed op=%llu opType=%u: %s",
+             static_cast<unsigned long long>(opId),
+             static_cast<unsigned>(failedOp),
+             reason.empty() ? "unknown" : reason.c_str());
+    resetActiveOp();
+    if (sensor_)
+        sensor_->cancelOperation(opId);
+    if (clientFd_ < 0)
+        return;
+    if (failedOp == ActiveBioOp::Enroll)
+        sendStatusOrdinal(BM_ORDINAL_ENROLL_CANCELLED);
+    else if (failedOp == ActiveBioOp::Match)
+        sendStatusOrdinal(BM_ORDINAL_MATCH_CANCELLED);
+    else if (failedOp == ActiveBioOp::PresenceDetect)
+        sendStatusOrdinal(BM_ORDINAL_PRESENCE_DETECT_CANCELLED);
 }
 
 void NTIDBridgeResponder::closeActiveClient() {
@@ -353,12 +417,31 @@ bool NTIDBridgeResponder::startControlSocket() {
             setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
             char buf[256] {};
             ssize_t n = read(client, buf, sizeof(buf) - 1);
-            if (n > 0) {
-                buf[n] = '\0';
-                std::string reply = handleControlCommand(buf);
-                (void)sendAll(client, reply.data(), reply.size());
+            if (n <= 0) {
+                close(client);
+                continue;
             }
-            close(client);
+            buf[n] = '\0';
+            const std::string line(buf);
+            const std::vector<std::string> tokens = splitControlTokens(line);
+            if (isBridgeControlCommand(tokens)) {
+                std::string reply = handleControlCommand(line);
+                (void)sendAll(client, reply.data(), reply.size());
+                close(client);
+                continue;
+            }
+            const std::string cmd = tokens[0];
+            const std::string arg = tokens.size() > 1 ? tokens[1] : std::string();
+            // Driver commands (notably GXFP5130 manual capture) can wait for a
+            // touch for tens of seconds. Keep them off the bridge queue so
+            // BridgeXPC traffic, cancellation and sleep/wake stay responsive.
+            dispatch_async(sensorControlQueue_, ^{
+                std::string reply;
+                if (!sensor_ || !sensor_->handleControlCommand(cmd, arg, reply))
+                    reply = "commands: status | sensors | list | clear (plus driver commands)\n";
+                (void)sendAll(client, reply.data(), reply.size());
+                close(client);
+            });
         }
     });
     dispatch_source_set_cancel_handler(ctrlSource_, ^{
@@ -383,6 +466,10 @@ void NTIDBridgeResponder::stopOnQueue() {
     if (stopped_)
         return;
     stopped_ = true;
+    if (sensorControlQueue_) {
+        dispatch_sync(sensorControlQueue_, ^{
+        });
+    }
     closeActiveClient();
     closeDispatchFd(listenSource_, listenFd_);
     closeDispatchFd(ctrlSource_, ctrlFd_);
@@ -599,6 +686,15 @@ int32_t NTIDBridgeResponder::handleBMCommand(const uint8_t *inBuf,
     logInfo(
         "BM cmd=%u ver=%u inVal=%u inLen=%zu outCap=%zu", hdr.command, hdr.version, hdr.inValue, payloadLen, outCap);
 
+    // Starting a new biometric operation replaces any previous one. Cancel
+    // the driver-side operation first so stale callbacks cannot leak into the
+    // new operation's opId.
+    auto replaceActiveOp = [this]() {
+        if (activeOp_ != ActiveBioOp::None && activeOpId_ != 0 && sensor_)
+            sensor_->cancelOperation(activeOpId_);
+        resetActiveOp();
+    };
+
     switch (hdr.command) {
     case kBMCmdGetCommProtocolVersion: {
         uint32_t protoVer = 1U;
@@ -633,6 +729,7 @@ int32_t NTIDBridgeResponder::handleBMCommand(const uint8_t *inBuf,
             logError("max identities reached for uid=%u", init.userID);
             return -1;
         }
+        replaceActiveOp();
         activeOp_ = ActiveBioOp::Enroll;
         activeOpId_ = ++nextOpId_;
         activeEnrollUID_ = init.userID;
@@ -656,6 +753,7 @@ int32_t NTIDBridgeResponder::handleBMCommand(const uint8_t *inBuf,
             return -3;
         BMMatchInitData init {};
         memcpy(&init, payload, sizeof(init));
+        replaceActiveOp();
         activeOp_ = ActiveBioOp::Match;
         activeOpId_ = ++nextOpId_;
         activeMatchFlags_ = init.flags;
@@ -749,6 +847,7 @@ int32_t NTIDBridgeResponder::handleBMCommand(const uint8_t *inBuf,
         return 0;
     }
     case kBMCmdPresenceDetect:
+        replaceActiveOp();
         activeOp_ = ActiveBioOp::PresenceDetect;
         activeOpId_ = ++nextOpId_;
         if (sensor_ && !sensor_->startPresenceDetect(activeOpId_, nullptr)) {
@@ -1281,18 +1380,7 @@ void NTIDBridgeResponder::handleSensorNoMatch(uint64_t opId) {
 }
 
 std::string NTIDBridgeResponder::handleControlCommand(const std::string &cmdLine) {
-    std::vector<std::string> tokens;
-    size_t i = 0;
-    while (i < cmdLine.size()) {
-        while (i < cmdLine.size() && isspace(static_cast<unsigned char>(cmdLine[i])))
-            i++;
-        if (i >= cmdLine.size())
-            break;
-        size_t start = i;
-        while (i < cmdLine.size() && !isspace(static_cast<unsigned char>(cmdLine[i])))
-            i++;
-        tokens.emplace_back(cmdLine.substr(start, i - start));
-    }
+    const std::vector<std::string> tokens = splitControlTokens(cmdLine);
 
     const std::string cmd = tokens.empty() ? "status" : tokens[0];
     const std::string arg = tokens.size() > 1 ? tokens[1] : "";
