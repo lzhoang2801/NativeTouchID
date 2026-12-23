@@ -24,6 +24,8 @@ Supported fingerprint sensors:
 | Driver | USB ID | Sensor | Notes |
 |---|---|---|---|
 | `goodix533c` | `27C6:533C` | Goodix `GF5288` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK (Windows Hello dual-boot) |
+| `controlvault3` | `0A5C:5840`–`5845`, `5864`–`5867` | Broadcom ControlVault 3 / 3+ (Dell Latitude/Precision/XPS) | Native Match-on-Chip via IOKit USB + self-contained NIST P-256 ECDH + CommonCrypto (zero external dependencies; fail-closed `0x2F`/`0x73` verification; host-timestamp `0x05` sync) |
+| `libfprint` | Dynamic (~260+ USB sensors) | Synaptics, Goodix MOC, ELAN, EgisTec, FPC, Realtek, Validity, UPEK, etc. | Optional runtime `dlopen("libfprint-2.2.dylib")` fallback (zero compile-time LGPL dependency; registered last so native drivers take priority). Install `libfprint` via Homebrew or pass `--opt libfprint_path=...` / `NTID_LIBFPRINT_PATH` |
 
 #### Boot Arguments
 - `-ntidoff` to disable NativeTouchID
@@ -69,3 +71,5 @@ Repeat these steps if Windows writes a new PSK to the sensor:
 - [Apple](https://www.apple.com) for macOS
 - [vit9696](https://github.com/vit9696) for [Lilu](https://github.com/acidanthera/Lilu)
 - [seaweeduk](https://github.com/seaweeduk) for [goodix53x5-libfprint](https://github.com/seaweeduk/goodix53x5-libfprint)
+- [Amossella](https://github.com/Amossella/controlvault3-fingerprint) & [SukrutMannari](https://github.com/SukrutMannari/Hackintosh-Windows-Hello-Support) for Broadcom ControlVault 3/3+ protocol documentation and macOS timestamp sync (`cvfp_tool.c`, MIT)
+- [libfprint](https://gitlab.freedesktop.org/libfprint/libfprint) (dynamically loaded at runtime if installed on the host)

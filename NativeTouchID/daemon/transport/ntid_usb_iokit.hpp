@@ -38,7 +38,8 @@ public:
               uint8_t interfaceNumber,
               uint8_t bulkOutAddr,
               uint8_t bulkInAddr,
-              std::string *errorOut = nullptr);
+              std::string *errorOut = nullptr,
+              uint8_t intInAddr = 0);
 
     void close();
     bool isOpen() const { return iface_ != nullptr; }
@@ -50,6 +51,20 @@ public:
                   uint32_t timeoutMs,
                   bool *timedOut = nullptr,
                   std::string *errorOut = nullptr);
+    bool interruptRead(uint8_t *buffer,
+                       size_t capacity,
+                       size_t &bytesRead,
+                       uint32_t timeoutMs,
+                       bool *timedOut = nullptr,
+                       std::string *errorOut = nullptr);
+    bool controlWrite(uint8_t bmRequestType,
+                      uint8_t bRequest,
+                      uint16_t wValue,
+                      uint16_t wIndex,
+                      const uint8_t *data,
+                      uint16_t length,
+                      uint32_t timeoutMs,
+                      std::string *errorOut = nullptr);
 
     void abortTransfers();
     bool clearStalls();
@@ -62,8 +77,12 @@ public:
     uint16_t maxPacketIn() const { return maxPacketIn_; }
 
 private:
-    bool bindInterfacePipes(
-        uint8_t interfaceNumber, uint8_t bulkOutAddr, uint8_t bulkInAddr, int maxAttempts, std::string *errorOut);
+    bool bindInterfacePipes(uint8_t interfaceNumber,
+                            uint8_t bulkOutAddr,
+                            uint8_t bulkInAddr,
+                            uint8_t intInAddr,
+                            int maxAttempts,
+                            std::string *errorOut);
 
     IOUSBDeviceInterface300 **dev_ {nullptr};
     IOUSBInterfaceInterface300 **iface_ {nullptr};
@@ -72,6 +91,7 @@ private:
     uint32_t locationID_ {0};
     uint8_t outPipeRef_ {0};
     uint8_t inPipeRef_ {0};
+    uint8_t intInPipeRef_ {0};
     uint16_t maxPacketOut_ {64};
     uint16_t maxPacketIn_ {64};
 };

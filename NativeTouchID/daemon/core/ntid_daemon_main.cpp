@@ -107,6 +107,8 @@ struct NTIDDaemonController {
     dispatch_semaphore_t stopSem {nullptr};
     IONotificationPortRef usbNotifyPort {nullptr};
     std::vector<std::unique_ptr<NTIDUsbWatch>> watches;
+    std::vector<std::string> dynamicDriverIDs;
+    io_iterator_t anyUsbMatchIter {IO_OBJECT_NULL};
 
     std::atomic<bool> shutdownRequested {false};
     bool shutdownDone {false};
@@ -265,6 +267,19 @@ struct NTIDDaemonController {
         return true;
     }
 
+    void scanDynamicSensors() {
+        if (sessionActive || shutdownRequested.load())
+            return;
+        for (const std::string &drvID : dynamicDriverIDs) {
+            if (sessionActive || shutdownRequested.load())
+                break;
+            auto drv = NTIDSensorRegistry::shared().createByID(drvID);
+            std::string detail;
+            if (drv && drv->probe(&detail))
+                (void)activateSession(drvID, 0U, 0U, 0ULL);
+        }
+    }
+
     void scanExistingSensors() {
         if (sessionActive || shutdownRequested.load())
             return;
@@ -288,6 +303,7 @@ struct NTIDDaemonController {
             }
             IOObjectRelease(iter);
         }
+        scanDynamicSensors();
     }
 
     void handleMatched(NTIDUsbWatch *watch, io_iterator_t iter) {
@@ -340,6 +356,15 @@ struct NTIDDaemonController {
             watch->controller->handleTerminated(iter);
     }
 
+    static void onAnyUsbMatched(void *refCon, io_iterator_t iter) {
+        auto *ctrl = static_cast<NTIDDaemonController *>(refCon);
+        io_service_t svc = IO_OBJECT_NULL;
+        while ((svc = IOIteratorNext(iter)) != IO_OBJECT_NULL)
+            IOObjectRelease(svc);
+        if (ctrl && !ctrl->sessionActive && !ctrl->shutdownRequested.load())
+            ctrl->scanDynamicSensors();
+    }
+
     bool startWatching(const std::vector<NTIDSensorDescriptor> &targets) {
         usbNotifyPort = IONotificationPortCreate(kIOMainPortDefault);
         if (!usbNotifyPort) {
@@ -349,6 +374,10 @@ struct NTIDDaemonController {
         IONotificationPortSetDispatchQueue(usbNotifyPort, lifecycleQueue);
 
         for (const NTIDSensorDescriptor &desc : targets) {
+            if (desc.usbMatches.empty()) {
+                dynamicDriverIDs.push_back(desc.id);
+                continue;
+            }
             for (const NTIDUSBMatchID &matchID : desc.usbMatches) {
                 if (matchID.vendorID == 0 || matchID.productID == 0)
                     continue;
@@ -392,13 +421,30 @@ struct NTIDDaemonController {
             }
         }
 
-        if (watches.empty()) {
+        if (!dynamicDriverIDs.empty()) {
+            CFRef<CFMutableDictionaryRef> anyUsb(IOServiceMatching(kIOUSBDeviceClassName));
+            if (anyUsb) {
+                kern_return_t krAny = IOServiceAddMatchingNotification(
+                    usbNotifyPort, kIOFirstMatchNotification, anyUsb.release(), &onAnyUsbMatched, this, &anyUsbMatchIter);
+                if (krAny == KERN_SUCCESS && anyUsbMatchIter != IO_OBJECT_NULL) {
+                    io_service_t svc = IO_OBJECT_NULL;
+                    while ((svc = IOIteratorNext(anyUsbMatchIter)) != IO_OBJECT_NULL)
+                        IOObjectRelease(svc);
+                }
+            }
+        }
+
+        if (watches.empty() && dynamicDriverIDs.empty()) {
             fprintf(stderr, "[ntid:error] failed to register USB matching notifications\n");
             return false;
         }
 
+        // Check native USB-matched drivers first so they always take priority over dynamic fallbacks.
         for (size_t i = 0; i < watches.size() && !shutdownRequested.load(); i++)
             handleMatched(watches[i].get(), watches[i]->matchIter);
+
+        if (!sessionActive && !shutdownRequested.load())
+            scanDynamicSensors();
 
         if (!sessionActive && !shutdownRequested.load() && cfg.verbose)
             fprintf(stderr, "[ntid] waiting for supported USB biometric sensor\n");
@@ -409,6 +455,11 @@ struct NTIDDaemonController {
         if (shutdownDone)
             return;
         shutdownDone = true;
+
+        if (anyUsbMatchIter != IO_OBJECT_NULL) {
+            IOObjectRelease(anyUsbMatchIter);
+            anyUsbMatchIter = IO_OBJECT_NULL;
+        }
 
         for (auto &watch : watches) {
             if (watch->matchIter != IO_OBJECT_NULL) {
@@ -533,8 +584,6 @@ int main(int argc, char *argv[]) {
 
     std::vector<NTIDSensorDescriptor> watchedSensors;
     for (const auto &entry : NTIDSensorRegistry::shared().entries()) {
-        if (entry.desc.usbMatches.empty())
-            continue;
         if (sensorChoice == "auto" || sensorChoice == entry.desc.id)
             watchedSensors.push_back(entry.desc);
     }
