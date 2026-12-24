@@ -23,6 +23,8 @@ Supported fingerprint sensors:
 
 | Driver | Bus / ID | Sensor | Notes |
 |---|---|---|---|
+| `elanmoc` | USB `04F3:0C7D..0CB6` | ELAN USB | Match-on-Chip |
+| `elan` | USB `04F3:0903..0C6E` | ELAN USB | Match-on-Host |
 | `goodix533c` | USB `27C6:533C` | Goodix `GF5288` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK (Windows Hello dual-boot) |
 | `gxfp5a8b` | SPI `ACPI\GXFP5A8B` | Goodix `GF3268` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK, sensor pairing |
 
@@ -71,5 +73,6 @@ Repeat these steps if Windows writes a new PSK to the sensor:
 #### Credits
 - [Apple](https://www.apple.com) for macOS
 - [vit9696](https://github.com/vit9696) for [Lilu](https://github.com/acidanthera/Lilu)
+- [libfprint](https://gitlab.freedesktop.org/libfprint/libfprint) for ELAN USB and ELAN Match-on-Chip protocol references
 - [seaweeduk](https://github.com/seaweeduk) for [goodix53x5-libfprint](https://github.com/seaweeduk/goodix53x5-libfprint)
 - [vietnqw](https://github.com/vietnqw) for [lg-gram-fingerprint-linux](https://github.com/vietnqw/lg-gram-fingerprint-linux)
