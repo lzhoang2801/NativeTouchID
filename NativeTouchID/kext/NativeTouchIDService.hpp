@@ -20,8 +20,10 @@ OSDeclareDefaultStructors(NativeTouchID)
 
 private:
     static bool handleBSDResourcePublished(void *target, void *refCon, IOService *newService, IONotifier *notifier);
+    static bool handleAKSServicePublished(void *target, void *refCon, IOService *newService, IONotifier *notifier);
 
     IONotifier *bsdNotifier {nullptr};
+    IONotifier *aksNotifier {nullptr};
 };
 
 #endif

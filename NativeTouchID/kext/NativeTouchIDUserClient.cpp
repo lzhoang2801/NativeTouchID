@@ -12,6 +12,7 @@
 
 #include "NativeTouchIDShared.h"
 #include "kern_acm.hpp"
+#include "kern_aks.hpp"
 #include "kern_eos.hpp"
 
 OSDefineMetaClassAndStructors(NativeTouchIDUserClient, IOUserClient)
@@ -115,8 +116,9 @@ IOReturn NativeTouchIDUserClient::externalMethod(uint32_t selector,
     static const IOExternalMethodDispatch kMethodDispatch[kNTIDMethodCount] {
         {sDispatchMethod, 0, 0, 0, sizeof(NativeTouchIDStatusOut)},
         {sDispatchMethod, 0, sizeof(NativeTouchIDAvailabilityIn), 0, 0},
-        {sDispatchMethod, 0, sizeof(NativeTouchIDMatchGrantIn), 0, 0},
+        {sDispatchMethod, 0, sizeof(NativeTouchIDMatchGrantIn), 0, sizeof(NativeTouchIDMatchGrantOut)},
         {sDispatchMethod, 0, sizeof(NativeTouchIDEOSBridgeIn), 0, 0},
+        {sDispatchMethod, 0, 0, 0, 0},
         {sDispatchMethod, 0, 0, 0, 0},
     };
 
@@ -160,6 +162,8 @@ IOReturn NativeTouchIDUserClient::handleGetStatus(IOExternalMethodArguments *arg
         out->flags |= kNTIDStatusEOSPropertySet;
     if (gNTIDEOS.isNubPublished())
         out->flags |= kNTIDStatusEOSNubPublished;
+    if (gNTIDAKS.isHooked())
+        out->flags |= kNTIDStatusAKSHooked;
 
     out->matchGrantCount = grantCount;
     out->lastAcmError = acmErr;
@@ -200,12 +204,26 @@ IOReturn NativeTouchIDUserClient::dispatchMethod(uint32_t selector, IOExternalMe
         break;
     }
     case kNTIDMethodGrantMatchCredential: {
-        if (!args->structureInput || args->structureInputSize != sizeof(NativeTouchIDMatchGrantIn)) {
+        if (!args->structureInput ||
+            args->structureInputSize != sizeof(NativeTouchIDMatchGrantIn) ||
+            !args->structureOutput ||
+            args->structureOutputSize < sizeof(NativeTouchIDMatchGrantOut)) {
             ret = kIOReturnBadArgument;
             break;
         }
         const auto *in = static_cast<const NativeTouchIDMatchGrantIn *>(args->structureInput);
+        auto *out = static_cast<NativeTouchIDMatchGrantOut *>(args->structureOutput);
+        out->resultFlags = 0;
         ret = gNTIDACM.grantMatchCredential(*in);
+        if (ret == kIOReturnSuccess) {
+            out->resultFlags |= kNTIDGrantResultCredAdded;
+            if ((in->requestFlags & kNTIDGrantFlagUnlock) != 0U &&
+                in->uid != 0U &&
+                gNTIDAKS.unlockKeybagForUID(in->uid)) {
+                out->resultFlags |= kNTIDGrantResultKeybagUnlocked;
+            }
+        }
+        args->structureOutputSize = sizeof(NativeTouchIDMatchGrantOut);
         break;
     }
     case kNTIDMethodPublishEOSBridge: {
@@ -223,6 +241,10 @@ IOReturn NativeTouchIDUserClient::dispatchMethod(uint32_t selector, IOExternalMe
         ret = gNTIDEOS.unpublishBridgeNub();
         if (ret == kIOReturnSuccess)
             ownsBridgeNub = false;
+        break;
+    case kNTIDMethodClearKeybagCache:
+        gNTIDAKS.clearCachedSecrets();
+        ret = kIOReturnSuccess;
         break;
     default:
         break;

@@ -45,6 +45,7 @@ typedef struct __attribute__((packed)) {
 #define BM_ORDINAL_ENROLL_PROGRESS_BASE 100U
 #define BM_ENROLL_PROGRESS_MAX 255U
 
+#define BM_MATCH_INIT_FLAG_UNLOCK (1U << 0)
 #define BM_MATCH_INIT_FLAG_EXTEND_ENROLL (1U << 1)
 
 #define BM_CATACOMB_MASTER_UID 0xFFFFFFFFU

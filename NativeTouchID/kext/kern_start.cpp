@@ -10,6 +10,7 @@
 #include <Headers/plugin_start.hpp>
 
 #include "kern_acm.hpp"
+#include "kern_aks.hpp"
 #include "kern_eos.hpp"
 
 static const char *bootargOff[] {
@@ -27,6 +28,7 @@ static const char *bootargBeta[] {
 static void ntidPluginStart() {
     gNTIDEOS.init();
     gNTIDACM.init();
+    gNTIDAKS.init();
     DBGLOG("init", "NativeTouchID initialized");
 }
 

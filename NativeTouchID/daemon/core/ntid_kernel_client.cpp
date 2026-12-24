@@ -65,10 +65,12 @@ IOReturn NTIDKernelClient::setAvailability(bool available, uint32_t biometryType
     return IOConnectCallStructMethod(connect_, kNTIDMethodSetAvailability, &in, sizeof(in), nullptr, nullptr);
 }
 
-IOReturn NTIDKernelClient::grantMatchCredential(const NativeTouchIDMatchGrantIn &req) {
+IOReturn NTIDKernelClient::grantMatchCredential(const NativeTouchIDMatchGrantIn &req, NativeTouchIDMatchGrantOut &out) {
+    memset(&out, 0, sizeof(out));
     if (connect_ == IO_OBJECT_NULL)
         return kIOReturnNotOpen;
-    return IOConnectCallStructMethod(connect_, kNTIDMethodGrantMatchCredential, &req, sizeof(req), nullptr, nullptr);
+    size_t outSize = sizeof(out);
+    return IOConnectCallStructMethod(connect_, kNTIDMethodGrantMatchCredential, &req, sizeof(req), &out, &outSize);
 }
 
 IOReturn NTIDKernelClient::publishEOSBridge(const char *bsdName, const uint8_t mac[6]) {
@@ -86,4 +88,10 @@ IOReturn NTIDKernelClient::unpublishEOSBridge() {
     if (connect_ == IO_OBJECT_NULL)
         return kIOReturnNotOpen;
     return IOConnectCallStructMethod(connect_, kNTIDMethodUnpublishEOSBridge, nullptr, 0, nullptr, nullptr);
+}
+
+IOReturn NTIDKernelClient::clearKeybagCache() {
+    if (connect_ == IO_OBJECT_NULL)
+        return kIOReturnNotOpen;
+    return IOConnectCallStructMethod(connect_, kNTIDMethodClearKeybagCache, nullptr, 0, nullptr, nullptr);
 }

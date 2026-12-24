@@ -12,7 +12,7 @@
 
 #define NTID_SERVICE_NAME "NativeTouchID"
 #define NTID_USER_CLIENT_TYPE 0x4E544944U
-#define NTID_ABI_VERSION 2U
+#define NTID_ABI_VERSION 3U
 
 #define NTID_MAX_ACM_CONTEXT_LEN 64U
 #define NTID_UUID_LEN 16U
@@ -25,6 +25,7 @@ enum NativeTouchIDMethod : uint32_t {
     kNTIDMethodGrantMatchCredential = 2,
     kNTIDMethodPublishEOSBridge = 3,
     kNTIDMethodUnpublishEOSBridge = 4,
+    kNTIDMethodClearKeybagCache = 5,
     kNTIDMethodCount
 };
 
@@ -33,7 +34,15 @@ enum NativeTouchIDStatusFlags : uint32_t {
     kNTIDStatusACMSymbolsReady = 1U << 1,
     kNTIDStatusBiometryEnabled = 1U << 2,
     kNTIDStatusEOSPropertySet = 1U << 3,
-    kNTIDStatusEOSNubPublished = 1U << 4
+    kNTIDStatusEOSNubPublished = 1U << 4,
+    kNTIDStatusAKSHooked = 1U << 5
+};
+
+enum NativeTouchIDGrantRequestFlags : uint32_t { kNTIDGrantFlagUnlock = 1U << 0 };
+
+enum NativeTouchIDGrantResultFlags : uint32_t {
+    kNTIDGrantResultCredAdded = 1U << 0,
+    kNTIDGrantResultKeybagUnlocked = 1U << 1
 };
 
 struct NativeTouchIDStatusOut {
@@ -52,11 +61,17 @@ struct NativeTouchIDAvailabilityIn {
 struct NativeTouchIDMatchGrantIn {
     uint32_t acmContextLength;
     uint32_t matchFlags;
+    uint32_t uid;
+    uint32_t requestFlags;
     uint8_t acmContext[NTID_MAX_ACM_CONTEXT_LEN];
     uint8_t identityUUID[NTID_UUID_LEN];
     uint8_t keybagUUID[NTID_UUID_LEN];
     uint8_t catacombUUID[NTID_UUID_LEN];
     uint8_t dbHash[NTID_DB_HASH_LEN];
+};
+
+struct NativeTouchIDMatchGrantOut {
+    uint32_t resultFlags;
 };
 
 struct NativeTouchIDEOSBridgeIn {

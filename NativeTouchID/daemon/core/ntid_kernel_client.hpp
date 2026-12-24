@@ -27,9 +27,10 @@ public:
 
     IOReturn getStatus(NativeTouchIDStatusOut &out);
     IOReturn setAvailability(bool available, uint32_t biometryType = 1);
-    IOReturn grantMatchCredential(const NativeTouchIDMatchGrantIn &req);
+    IOReturn grantMatchCredential(const NativeTouchIDMatchGrantIn &req, NativeTouchIDMatchGrantOut &out);
     IOReturn publishEOSBridge(const char *bsdName, const uint8_t mac[6]);
     IOReturn unpublishEOSBridge();
+    IOReturn clearKeybagCache();
 
 private:
     io_connect_t connect_ {IO_OBJECT_NULL};

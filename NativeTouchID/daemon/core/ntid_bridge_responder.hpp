@@ -118,6 +118,7 @@ private:
 
     uint32_t activeMatchUID_ {0};
     uint32_t activeMatchFlags_ {0};
+    uint32_t consecutiveNoMatch_ {0};
     uint8_t activeAcmContext_[32] {};
     uint32_t activeAcmLen_ {0};
     uint32_t activeExtendEnrollUID_ {0};

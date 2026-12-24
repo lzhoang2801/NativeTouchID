@@ -12,6 +12,7 @@
 #include <IOKit/IONotifier.h>
 
 #include "kern_acm.hpp"
+#include "kern_aks.hpp"
 #include "kern_eos.hpp"
 
 OSDefineMetaClassAndStructors(NativeTouchID, IOService)
@@ -19,6 +20,13 @@ OSDefineMetaClassAndStructors(NativeTouchID, IOService)
     bool NativeTouchID::handleBSDResourcePublished(void *, void *, IOService *, IONotifier *notifier) {
     gNTIDEOS.ensureCoprocessorProperty();
     if (notifier)
+        notifier->disable();
+    return true;
+}
+
+bool NativeTouchID::handleAKSServicePublished(void *, void *, IOService *newService, IONotifier *notifier) {
+    gNTIDAKS.attachToService(newService);
+    if (gNTIDAKS.isHooked() && notifier)
         notifier->disable();
     return true;
 }
@@ -52,6 +60,17 @@ bool NativeTouchID::start(IOService *provider) {
         bsdNotifier = nullptr;
     }
 
+    OSDictionary *aksMatching = IOService::serviceMatching("AppleKeyStore");
+    if (aksMatching) {
+        aksNotifier =
+            IOService::addMatchingNotification(gIOPublishNotification, aksMatching, handleAKSServicePublished, this);
+        aksMatching->release();
+    }
+    if (aksNotifier && gNTIDAKS.isHooked()) {
+        aksNotifier->remove();
+        aksNotifier = nullptr;
+    }
+
     registerService();
     DBGLOG("service", "NativeTouchID service registered");
     return true;
@@ -62,6 +81,11 @@ void NativeTouchID::stop(IOService *provider) {
         bsdNotifier->remove();
         bsdNotifier = nullptr;
     }
+    if (aksNotifier) {
+        aksNotifier->remove();
+        aksNotifier = nullptr;
+    }
+    gNTIDAKS.detach();
     gNTIDEOS.unpublishBridgeNub();
     (void)gNTIDACM.setBiometryAvailability(1U, false);
     IOService::stop(provider);

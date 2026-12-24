@@ -1040,41 +1040,62 @@ void NTIDBridgeResponder::completeMatchForUID(uint32_t uid, const uint8_t identi
     store_->computeCatacombHash(uid, dbHash);
 
     // Grant ACM credential in kernel before sending match result to biometrickitd.
+    const bool forUnlock = (activeMatchFlags_ & BM_MATCH_INIT_FLAG_UNLOCK) != 0U;
     bool credAdded = false;
+    bool keybagUnlocked = !forUnlock;
     IOReturn grantRet = kIOReturnNotOpen;
     if (activeAcmLen_ > 0 && kernelClient_ && kernelClient_->isOpen()) {
         NativeTouchIDMatchGrantIn grant {};
+        NativeTouchIDMatchGrantOut grantOut {};
         grant.acmContextLength = activeAcmLen_;
         grant.matchFlags = 5U;
+        grant.uid = uid;
+        grant.requestFlags = forUnlock ? kNTIDGrantFlagUnlock : 0U;
         memcpy(grant.acmContext, activeAcmContext_, activeAcmLen_);
         memcpy(grant.identityUUID, identityUUID, 16);
         memcpy(grant.catacombUUID, catUuid, 16);
         memcpy(grant.dbHash, dbHash, 32);
-        grantRet = kernelClient_->grantMatchCredential(grant);
-        credAdded = (grantRet == kIOReturnSuccess);
+        grantRet = kernelClient_->grantMatchCredential(grant, grantOut);
+        if (grantRet == kIOReturnSuccess) {
+            credAdded = (grantOut.resultFlags & kNTIDGrantResultCredAdded) != 0U;
+            if (forUnlock)
+                keybagUnlocked = (grantOut.resultFlags & kNTIDGrantResultKeybagUnlocked) != 0U;
+        }
     }
 
     BMMatchResultV1 res {};
     res.userID = uid;
     memcpy(res.identityUUID, identityUUID, 16);
-    res.flags = BM_MATCH_FLAG_UNLOCKED | (credAdded ? BM_MATCH_FLAG_CREDENTIAL_ADDED : 0);
+    res.flags = (keybagUnlocked ? BM_MATCH_FLAG_UNLOCKED : 0U) | (credAdded ? BM_MATCH_FLAG_CREDENTIAL_ADDED : 0U);
 
     sendServiceStatus(BM_STATUS_MATCH_RESULT, 1U, 0, &res, sizeof(res));
     sendStatusOrdinal(BM_ORDINAL_MATCH_DONE);
 
     uint64_t completedOpId = activeOpId_;
+    consecutiveNoMatch_ = 0;
     resetActiveOp();
     if (sensor_)
         sensor_->cancelOperation(completedOpId);
 
-    logInfo("match accepted uid=%u uuid=%s credAdded=%d acmRet=0x%x",
+    logInfo("match accepted uid=%u uuid=%s credAdded=%d keybagUnlocked=%d acmRet=0x%x",
             uid,
             NTIDTemplateStore::uuidToString(identityUUID).c_str(),
             credAdded ? 1 : 0,
+            keybagUnlocked ? 1 : 0,
             grantRet);
 }
 
 void NTIDBridgeResponder::emitNoMatch() {
+    static constexpr uint32_t kMaxFailedUnlockAttempts = 5U;
+    if ((activeMatchFlags_ & BM_MATCH_INIT_FLAG_UNLOCK) != 0U) {
+        consecutiveNoMatch_++;
+        if (consecutiveNoMatch_ >= kMaxFailedUnlockAttempts) {
+            consecutiveNoMatch_ = 0;
+            if (kernelClient_ && kernelClient_->isOpen())
+                (void)kernelClient_->clearKeybagCache();
+            logInfo("biometric unlock lockout triggered, cleared cached keybag token");
+        }
+    }
     BMMatchResultV1 res {};
     res.userID = 0xFFFFFFFFU;
     res.flags = 0;
