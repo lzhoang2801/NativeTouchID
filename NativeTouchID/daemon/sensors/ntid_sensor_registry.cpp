@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 #include "goodix533c/ntid_sensor_goodix533c.hpp"
+#include "gxfp5a8b/ntid_gxfp5a8b.hpp"
 
 NTIDSensorRegistry &NTIDSensorRegistry::shared() {
     static NTIDSensorRegistry instance;
@@ -20,6 +21,7 @@ NTIDSensorRegistry::NTIDSensorRegistry() { registerBuiltInDrivers(); }
 
 void NTIDSensorRegistry::registerBuiltInDrivers() {
     registerDriver(NTIDGoodix533cSensor::staticDescriptor(), []() { return std::make_unique<NTIDGoodix533cSensor>(); });
+    registerDriver(NTIDGxfp5a8b::staticDescriptor(), []() { return std::make_unique<NTIDGxfp5a8b>(); });
 }
 
 void NTIDSensorRegistry::registerDriver(const NTIDSensorDescriptor &desc, Factory factory) {
@@ -36,15 +38,16 @@ std::unique_ptr<INTIDSensorDriver> NTIDSensorRegistry::createByID(const std::str
     return nullptr;
 }
 
-std::unique_ptr<INTIDSensorDriver> NTIDSensorRegistry::autoSelect(std::string *selectedInfoOut) const {
+std::unique_ptr<INTIDSensorDriver> NTIDSensorRegistry::autoSelect(std::string *errorOut) const {
     for (const Entry &entry : entries_) {
         auto driver = entry.factory();
-        std::string detail;
-        if (driver && driver->probe(&detail)) {
-            if (selectedInfoOut)
-                *selectedInfoOut = std::string(entry.desc.id) + " (" + detail + ")";
+        if (driver && driver->probe())
             return driver;
-        }
+    }
+    if (errorOut) {
+        *errorOut = NTIDGxfp5a8b::describe();
+        if (errorOut->empty())
+            *errorOut = "no supported biometric sensor detected";
     }
     return nullptr;
 }
@@ -55,25 +58,35 @@ std::string NTIDSensorRegistry::formatSensorList() const {
         auto drv = entry.factory();
         std::string detail;
         bool present = drv && drv->probe(&detail);
-        std::string usbIds;
-        for (size_t i = 0; i < entry.desc.usbMatches.size(); i++) {
-            char idBuf[16];
-            snprintf(idBuf,
-                     sizeof(idBuf),
-                     "%s%04x:%04x",
-                     i == 0 ? "" : ",",
-                     entry.desc.usbMatches[i].vendorID,
-                     entry.desc.usbMatches[i].productID);
-            usbIds += idBuf;
+        std::string transport;
+        if (!entry.desc.usbMatches.empty()) {
+            transport = "usb=";
+            for (size_t i = 0; i < entry.desc.usbMatches.size(); i++) {
+                char idBuf[16];
+                snprintf(idBuf,
+                         sizeof(idBuf),
+                         "%s%04x:%04x",
+                         i == 0 ? "" : ",",
+                         entry.desc.usbMatches[i].vendorID,
+                         entry.desc.usbMatches[i].productID);
+                transport += idBuf;
+            }
+        } else if (!entry.desc.spiAcpiMatches.empty()) {
+            transport = "spi=";
+            for (size_t i = 0; i < entry.desc.spiAcpiMatches.size(); i++) {
+                if (i > 0)
+                    transport += ",";
+                transport += entry.desc.spiAcpiMatches[i];
+            }
+        } else {
+            transport = "bus=none";
         }
-        if (usbIds.empty())
-            usbIds = "none";
-        char line[320];
+        char line[512];
         snprintf(line,
                  sizeof(line),
-                 "%-14s usb=%s present=%d caps=0x%x (%s)%s%s\n",
+                 "%-14s %-14s present=%d caps=0x%x (%s)%s%s\n",
                  entry.desc.id,
-                 usbIds.c_str(),
+                 transport.c_str(),
                  present ? 1 : 0,
                  entry.desc.capabilities,
                  entry.desc.displayName,

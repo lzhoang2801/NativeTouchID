@@ -21,9 +21,10 @@ NativeTouchID is compatible with macOS Ventura 13 up to macOS Tahoe 26.
 
 Supported fingerprint sensors:
 
-| Driver | USB ID | Sensor | Notes |
+| Driver | Bus / ID | Sensor | Notes |
 |---|---|---|---|
-| `goodix533c` | `27C6:533C` | Goodix `GF5288` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK (Windows Hello dual-boot) |
+| `goodix533c` | USB `27C6:533C` | Goodix `GF5288` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK (Windows Hello dual-boot) |
+| `gxfp5a8b` | SPI `ACPI\GXFP5A8B` | Goodix `GF3268` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK, sensor pairing |
 
 #### Boot Arguments
 - `-ntidoff` to disable NativeTouchID
@@ -33,7 +34,7 @@ Supported fingerprint sensors:
 #### Installation
 
 1. Add `NativeTouchID.kext` to OpenCore `Kernel -> Add` **after** `Lilu.kext`, then reboot.
-2. From the extracted release folder, install the daemon:
+2. From the extracted release folder, run the installer:
    ```sh
    ./install_daemon.sh
    ```
@@ -54,6 +55,8 @@ To uninstall, run `./install_daemon.sh uninstall` (add `--purge` to also delete 
 
 #### Windows Hello Dual-Boot
 
+Only `goodix533c` requires manual PSK reuse when dual-booting with Windows Hello.
+
 If your sensor is already configured with Windows Hello, NativeTouchID reuses its existing TLS 1.2 PSK read-only without breaking Windows Hello:
 
 1. Run `./install_daemon.sh` on macOS. When a Windows-provisioned PSK is detected, it exports `<sensor>.dpapi` into the same folder.
@@ -69,3 +72,4 @@ Repeat these steps if Windows writes a new PSK to the sensor:
 - [Apple](https://www.apple.com) for macOS
 - [vit9696](https://github.com/vit9696) for [Lilu](https://github.com/acidanthera/Lilu)
 - [seaweeduk](https://github.com/seaweeduk) for [goodix53x5-libfprint](https://github.com/seaweeduk/goodix53x5-libfprint)
+- [vietnqw](https://github.com/vietnqw) for [lg-gram-fingerprint-linux](https://github.com/vietnqw/lg-gram-fingerprint-linux)

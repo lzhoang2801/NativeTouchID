@@ -31,7 +31,7 @@ public:
     const std::vector<Entry> &entries() const { return entries_; }
 
     std::unique_ptr<INTIDSensorDriver> createByID(const std::string &driverID) const;
-    std::unique_ptr<INTIDSensorDriver> autoSelect(std::string *selectedInfoOut = nullptr) const;
+    std::unique_ptr<INTIDSensorDriver> autoSelect(std::string *errorOut = nullptr) const;
     std::string formatSensorList() const;
 
 private:

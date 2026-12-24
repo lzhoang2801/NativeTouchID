@@ -12,13 +12,16 @@ SOCK_PATH="/var/run/ntid.sock"
 LOG_PATH="/var/log/ntidd.log"
 BAT_NAME="decrypt_psk.bat"
 
+GXFP5A8B_CAB_URL="https://catalog.s.download.windowsupdate.com/c/msdownload/update/driver/drvs/2019/12/93885a6c-2f43-4992-9df4-1007d8e11d41_dd7e75b027e6e1347bcb82015dcbef3a4c42088b.cab"
+GXFP5A8B_CAB_SHA256="dba78fdc5fd862f4ad67e8499fa1c571ca2d2cc3e13cff46eb87fde1d1032374"
+
 SUDO=""
 if [ "${EUID}" -ne 0 ]; then
     SUDO="sudo"
 fi
 
 usage() {
-    echo "Usage: $0 [--debug] | $0 uninstall [--purge]"
+    echo "Usage: $0 [--debug] [--driver <cab|zip|Wbdi.dll>] | $0 uninstall [--purge]"
 }
 
 stop_service() {
@@ -48,8 +51,59 @@ psk_file_sha256() {
     return 1
 }
 
+prepare_gxfp5a8b_assets() {
+    local driver="${1:-}"
+    local work dll digest
+    work="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/gxfp5a8b.XXXXXXXX")"
+    trap '/bin/rm -rf "${work:-}"' RETURN
+
+    if [ -z "${driver}" ]; then
+        driver="${work}/driver.cab"
+        echo "Downloading Goodix 3.1.100.320 from Windows Update..."
+        if ! /usr/bin/curl -q --fail --silent --show-error --proto '=https' --connect-timeout 10 \
+            --max-time 45 --max-filesize 2097152 --retry 1 --output "${driver}" "${GXFP5A8B_CAB_URL}"; then
+            echo "Error: download failed. Re-run with --driver <driver.cab|driver.zip|Wbdi.dll>." >&2
+            exit 1
+        fi
+    fi
+
+    if [ ! -f "${driver}" ] || [ -L "${driver}" ]; then
+        echo "Error: expected a regular Goodix 3.1.100.320 driver file: ${driver}" >&2
+        exit 1
+    fi
+
+    case "${driver}" in
+        *.[cC][aA][bB])
+            digest="$(/usr/bin/shasum -a 256 < "${driver}")"
+            if [ "${digest%% *}" != "${GXFP5A8B_CAB_SHA256}" ]; then
+                echo "Error: CAB checksum does not match Goodix 3.1.100.320." >&2
+                exit 1
+            fi
+            dll="${work}/Wbdi.dll"
+            /usr/bin/tar -xOf "${driver}" Wbdi.dll | /usr/bin/head -c 1971409 > "${dll}"
+            ;;
+        *.[zZ][iI][pP])
+            dll="${work}/Wbdi.dll"
+            /usr/bin/tar -xOf "${driver}" Wbdi.dll | /usr/bin/head -c 1971409 > "${dll}"
+            ;;
+        *.[dD][lL][lL])
+            dll="$(cd "$(dirname "${driver}")" && pwd)/$(basename "${driver}")"
+            ;;
+        *)
+            echo "Error: --driver expects a .cab, .zip, or Wbdi.dll file." >&2
+            exit 1
+            ;;
+    esac
+
+    (cd "${work}" && "${DAEMON_DST}" --sensor gxfp5a8b --tool extract-config "${dll}" >/dev/null)
+    (cd "${work}" && "${DAEMON_DST}" --sensor gxfp5a8b --tool extract-firmware "${dll}" >/dev/null)
+    ${SUDO} "${DAEMON_DST}" --sensor gxfp5a8b --tool install-config "${work}/sensor-config.bin"
+    ${SUDO} "${DAEMON_DST}" --sensor gxfp5a8b --tool install-firmware "${work}/firmware.bin"
+}
+
 do_install() {
     local debug="${1:-0}"
+    local driver_pkg="${2:-}"
     local ntidd_src="${DIR}/ntidd"
     local ntidctl_src="${DIR}/ntidctl"
     local plist_src="${DIR}/${PLIST_NAME}"
@@ -81,7 +135,45 @@ do_install() {
     local sensor_id psk_name dpapi_name psk_dst probe_out chip_hash file_hash
     sensor_id="$("${DAEMON_DST}" --list-sensors 2>/dev/null | awk '$3 == "present=1" {print $1; exit}')"
 
-    if [ -n "${sensor_id}" ]; then
+    if [ "${sensor_id}" = "gxfp5a8b" ]; then
+        local gxfp_dir="${STATE_DIR}/gxfp5a8b"
+        if ! ${SUDO} test -f "${gxfp_dir}/sensor-config.bin" || ! ${SUDO} test -f "${gxfp_dir}/firmware.bin"; then
+            prepare_gxfp5a8b_assets "${driver_pkg}"
+        fi
+
+        local gxfp_status need_pair=0
+        gxfp_status="$(${SUDO} "${DAEMON_DST}" --sensor gxfp5a8b --tool status 2>/dev/null || true)"
+        if ! printf '%s\n' "${gxfp_status}" | grep -q 'psk=zero-paired' ||
+           ! printf '%s\n' "${gxfp_status}" | grep -q 'local-psk=present'; then
+            need_pair=1
+        fi
+
+        if [ "${need_pair}" -eq 1 ]; then
+            echo "Sensor (gxfp5a8b) needs to be paired with macOS before Touch ID can start."
+            echo "Note: pairing replaces any existing sensor key (Windows Hello will re-pair if you boot Windows)."
+            local answer=""
+            if [ -t 0 ]; then
+                printf "Pair sensor now? [Y/n] "
+                read -r answer || answer="n"
+            else
+                answer="n"
+            fi
+            case "${answer}" in
+                ""|[Yy]|[Yy][Ee][Ss])
+                    ${SUDO} "${DAEMON_DST}" --sensor gxfp5a8b --tool pair
+                    ;;
+                *)
+                    echo ""
+                    echo "Skipped pairing. To pair later, run:"
+                    echo "  sudo ${DAEMON_DST} --sensor gxfp5a8b --tool pair"
+                    echo "  $0"
+                    echo ""
+                    echo "Installed ${LABEL} files. Service not started until pairing completes."
+                    exit 0
+                    ;;
+            esac
+        fi
+    elif [ "${sensor_id}" = "goodix533c" ]; then
         psk_name="${sensor_id}.psk"
         dpapi_name="${sensor_id}.dpapi"
         psk_dst="${STATE_DIR}/${psk_name}"
@@ -131,7 +223,7 @@ do_install() {
 
     ${SUDO} launchctl bootstrap system "${PLIST_DST}"
 
-    if [ -n "${sensor_id}" ]; then
+    if [ "${sensor_id}" = "goodix533c" ]; then
         local removed=""
         local f
         for f in "${DIR}/${psk_name}" "${DIR}/${dpapi_name}"; do
@@ -183,25 +275,30 @@ if [ "${1:-}" = "uninstall" ]; then
     do_uninstall "${purge}"
 else
     debug=0
-    case "${1:-}" in
-        "")
-            ;;
-        --debug)
-            debug=1
-            shift
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        *)
-            usage >&2
-            exit 1
-            ;;
-    esac
-    if [ "$#" -ne 0 ]; then
-        usage >&2
-        exit 1
-    fi
-    do_install "${debug}"
+    driver_pkg=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --debug)
+                debug=1
+                shift
+                ;;
+            --driver)
+                if [ "$#" -lt 2 ]; then
+                    usage >&2
+                    exit 1
+                fi
+                driver_pkg="$2"
+                shift 2
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                usage >&2
+                exit 1
+                ;;
+        esac
+    done
+    do_install "${debug}" "${driver_pkg}"
 fi
