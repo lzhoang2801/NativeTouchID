@@ -22,6 +22,40 @@
 	<string>$(MODULE_VERSION)</string>
 	<key>IOKitPersonalities</key>
 	<dict>
+		<key>NTIDSPIBridge</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>IOClass</key>
+			<string>NTIDSPIBridge</string>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
+			<key>IOPCIPrimaryMatch</key>
+			<string>0x02aa8086 0x02ab8086 0x02fb8086 0x06aa8086 0x06ab8086 0x06fb8086 0x34aa8086 0x34ab8086 0x34fb8086 0x43aa8086 0x43ab8086 0x43fb8086 0x43fd8086 0x4daa8086 0x4dab8086 0x4dfb8086 0x51aa8086 0x51ab8086 0x51fb8086 0x54aa8086 0x54ab8086 0x54fb8086 0x7a2a8086 0x7a2b8086 0x7a798086 0x7a7b8086 0x7aaa8086 0x7aab8086 0x7af98086 0x7afb8086 0x9daa8086 0x9dab8086 0x9dfb8086 0xa0aa8086 0xa0ab8086 0xa0de8086 0xa0df8086 0xa0fb8086 0xa0fd8086 0xa0fe8086 0xa32a8086 0xa32b8086 0xa37b8086</string>
+			<key>IOUserClientClass</key>
+			<string>NTIDSPIBridgeClient</string>
+			<key>NTIDGPIOControllers</key>
+			<array>
+				<string>INT344B</string>
+				<string>INT3450</string>
+				<string>INT3451</string>
+				<string>INT3455</string>
+				<string>INT345D</string>
+				<string>INT34BB</string>
+				<string>INT34C5</string>
+				<string>INT34C6</string>
+				<string>INTC1055</string>
+				<string>INTC1056</string>
+			</array>
+			<key>NTIDSPISensors</key>
+			<dict>
+				<key>GXFP5A8B</key>
+				<dict>
+					<key>FallbackResetField</key>
+					<string>GFPS</string>
+				</dict>
+			</dict>
+		</dict>
 		<key>com.lzhoang2801.NativeTouchID</key>
 		<dict>
 			<key>CFBundleIdentifier</key>
@@ -46,6 +80,12 @@
 	<dict>
 		<key>as.vit9696.Lilu</key>
 		<string>1.2.0</string>
+		<key>com.apple.iokit.IOACPIFamily</key>
+		<string>1.0.0</string>
+		<key>com.apple.iokit.IOPCIFamily</key>
+		<string>2.9</string>
+		<key>com.apple.kpi.mach</key>
+		<string>12.0.0</string>
 		<key>com.apple.kpi.iokit</key>
 		<string>12.0.0</string>
 		<key>com.apple.kpi.libkern</key>

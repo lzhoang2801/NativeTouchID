@@ -32,6 +32,7 @@ struct NTIDSensorDescriptor {
     std::vector<NTIDUSBMatchID> usbMatches;
     uint32_t capabilities {0};
     uint32_t enrollSamples {12};
+    std::vector<const char *> spiAcpiMatches;
 };
 
 struct NTIDSensorInitOptions {
