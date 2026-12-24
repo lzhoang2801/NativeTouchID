@@ -60,16 +60,26 @@ std::string NTIDSensorRegistry::formatSensorList() const {
         bool present = drv && drv->probe(&detail);
         std::string transport;
         if (!entry.desc.usbMatches.empty()) {
-            transport = "usb=";
-            for (size_t i = 0; i < entry.desc.usbMatches.size(); i++) {
-                char idBuf[16];
-                snprintf(idBuf,
-                         sizeof(idBuf),
-                         "%s%04x:%04x",
-                         i == 0 ? "" : ",",
-                         entry.desc.usbMatches[i].vendorID,
-                         entry.desc.usbMatches[i].productID);
-                transport += idBuf;
+            if (entry.desc.usbMatches.size() <= 4U) {
+                transport = "usb=";
+                for (size_t i = 0; i < entry.desc.usbMatches.size(); i++) {
+                    char idBuf[16];
+                    snprintf(idBuf,
+                             sizeof(idBuf),
+                             "%s%04x:%04x",
+                             i == 0 ? "" : ",",
+                             entry.desc.usbMatches[i].vendorID,
+                             entry.desc.usbMatches[i].productID);
+                    transport += idBuf;
+                }
+            } else {
+                char sumBuf[40];
+                snprintf(sumBuf,
+                         sizeof(sumBuf),
+                         "usb=%04x:*[%zu]",
+                         entry.desc.usbMatches[0].vendorID,
+                         entry.desc.usbMatches.size());
+                transport = sumBuf;
             }
         } else if (!entry.desc.spiAcpiMatches.empty()) {
             transport = "spi=";
@@ -84,7 +94,7 @@ std::string NTIDSensorRegistry::formatSensorList() const {
         char line[512];
         snprintf(line,
                  sizeof(line),
-                 "%-14s %-14s present=%d caps=0x%x (%s)%s%s\n",
+                 "%-14s %-22s present=%d caps=0x%x (%s)%s%s\n",
                  entry.desc.id,
                  transport.c_str(),
                  present ? 1 : 0,

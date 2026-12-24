@@ -38,7 +38,8 @@ public:
               uint8_t interfaceNumber,
               uint8_t bulkOutAddr,
               uint8_t bulkInAddr,
-              std::string *errorOut = nullptr);
+              std::string *errorOut = nullptr,
+              uint8_t bulkInAltAddr = 0);
 
     void close();
     bool isOpen() const { return iface_ != nullptr; }
@@ -50,20 +51,40 @@ public:
                   uint32_t timeoutMs,
                   bool *timedOut = nullptr,
                   std::string *errorOut = nullptr);
+    bool bulkReadAlt(uint8_t *buffer,
+                     size_t capacity,
+                     size_t &bytesRead,
+                     uint32_t timeoutMs,
+                     bool *timedOut = nullptr,
+                     std::string *errorOut = nullptr);
 
     void abortTransfers();
+    void abortAltIn();
     bool clearStalls();
     void drainInEndpoint(uint32_t timeoutMs = 80, uint32_t maxReads = 32);
+    void drainAltInEndpoint(uint32_t timeoutMs = 80, uint32_t maxReads = 32);
 
     uint16_t vendorID() const { return vendorID_; }
     uint16_t productID() const { return productID_; }
     uint32_t locationID() const { return locationID_; }
     uint16_t maxPacketOut() const { return maxPacketOut_; }
     uint16_t maxPacketIn() const { return maxPacketIn_; }
+    uint16_t maxPacketInAlt() const { return maxPacketInAlt_; }
 
 private:
-    bool bindInterfacePipes(
-        uint8_t interfaceNumber, uint8_t bulkOutAddr, uint8_t bulkInAddr, int maxAttempts, std::string *errorOut);
+    bool bindInterfacePipes(uint8_t interfaceNumber,
+                            uint8_t bulkOutAddr,
+                            uint8_t bulkInAddr,
+                            uint8_t bulkInAltAddr,
+                            int maxAttempts,
+                            std::string *errorOut);
+    bool readFromPipe(uint8_t pipeRef,
+                      uint8_t *buffer,
+                      size_t capacity,
+                      size_t &bytesRead,
+                      uint32_t timeoutMs,
+                      bool *timedOut,
+                      std::string *errorOut);
 
     IOUSBDeviceInterface300 **dev_ {nullptr};
     IOUSBInterfaceInterface300 **iface_ {nullptr};
@@ -72,8 +93,10 @@ private:
     uint32_t locationID_ {0};
     uint8_t outPipeRef_ {0};
     uint8_t inPipeRef_ {0};
+    uint8_t inAltPipeRef_ {0};
     uint16_t maxPacketOut_ {64};
     uint16_t maxPacketIn_ {64};
+    uint16_t maxPacketInAlt_ {64};
 };
 
 #endif
