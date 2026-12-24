@@ -32,7 +32,6 @@ struct NTIDSensorDescriptor {
     std::vector<NTIDUSBMatchID> usbMatches;
     uint32_t capabilities {0};
     uint32_t enrollSamples {12};
-    const char *serialFallback {"NTID0000000000000001"};
 };
 
 struct NTIDSensorInitOptions {

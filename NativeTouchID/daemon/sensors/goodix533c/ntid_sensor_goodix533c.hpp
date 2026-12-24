@@ -16,7 +16,7 @@
 #include <thread>
 #include <vector>
 
-#include "../../matcher/milan/ntid_milan_matcher.hpp"
+#include "../../matcher/milan/ntid_milan_session.hpp"
 #include "../../transport/ntid_tls_psk.hpp"
 #include "../../transport/ntid_usb_iokit.hpp"
 #include "../ntid_sensor.hpp"
@@ -101,12 +101,6 @@ private:
 
     enum class CaptureMode : uint32_t { Idle = 0, Enroll = 1, Match = 2, PresenceDetect = 3 };
 
-    struct MatchGallerySlot {
-        uint32_t uid {0};
-        uint8_t uuid[16] {};
-        NTIDTemplateData tmpl {};
-    };
-
     bool armCaptureMode(CaptureMode mode, uint64_t opId, std::string *errorOut);
     void workerLoop();
     bool runArmedCycle();
@@ -121,7 +115,7 @@ private:
     uint16_t usbProductID_ {goodix533c::kProductID};
     goodix533c::PackStream packStream_;
     NTIDTlsPskSession tls_;
-    NTIDMilanMatcher matcher_;
+    NTIDMilanSession milanSession_;
 
     uint8_t psk_[32] {};
     uint8_t devicePskHash_[32] {};
@@ -146,14 +140,8 @@ private:
     std::atomic<bool> cancelCurrentWait_ {false};
     std::atomic<uint64_t> activeOpId_ {0};
     bool pendingWakeReinit_ {false};
-    std::vector<MatchGallerySlot> activeGallery_;
+    std::vector<NTIDMilanGallerySlot> activeGallery_;
     bool allowAdaptiveUpdate_ {true};
-
-    uint64_t workerEnrollOpId_ {0};
-    NTIDTemplateData pendingEnrollTemplate_ {};
-    uint64_t workerMatchOpId_ {0};
-    std::vector<MatchGallerySlot> workerGallery_;
-    bool workerAllowAdaptive_ {true};
 
 #ifdef DEBUG
     NTIDRawFrame lastFrame_ {};

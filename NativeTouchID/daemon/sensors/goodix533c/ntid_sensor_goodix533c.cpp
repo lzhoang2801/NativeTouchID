@@ -119,8 +119,7 @@ const NTIDSensorDescriptor &NTIDGoodix533cSensor::staticDescriptor() {
                                              "Goodix",
                                              {{goodix533c::kVendorID, goodix533c::kProductID}},
                                              kNTIDSensorCapMatchOnHost | kNTIDSensorCapEncryptedTransport,
-                                             12U,
-                                             "GDX533C0000000000001"};
+                                             12U};
     return kDesc;
 }
 
@@ -755,10 +754,7 @@ bool NTIDGoodix533cSensor::open(const NTIDSensorInitOptions &options,
     requestedMode_.store(CaptureMode::Idle);
     cancelCurrentWait_.store(false);
     activeOpId_.store(0);
-    workerEnrollOpId_ = 0;
-    workerMatchOpId_ = 0;
-    pendingEnrollTemplate_ = NTIDTemplateData {};
-    workerGallery_.clear();
+    milanSession_.reset();
     activeGallery_.clear();
     open_.store(true);
     worker_ = std::thread(&NTIDGoodix533cSensor::workerLoop, this);
@@ -778,8 +774,7 @@ void NTIDGoodix533cSensor::close() {
     if (worker_.joinable())
         worker_.join();
 
-    pendingEnrollTemplate_ = NTIDTemplateData {};
-    workerGallery_.clear();
+    milanSession_.reset();
     activeGallery_.clear();
     (void)setEcPowerButtonIsolation(false);
     tls_.reset();
@@ -789,12 +784,9 @@ void NTIDGoodix533cSensor::close() {
 
 std::string NTIDGoodix533cSensor::serialNumber() const {
     std::lock_guard<std::mutex> lock(stateMutex_);
-    if (!firmwareVersion_.empty()) {
-        char buf[32];
-        snprintf(buf, sizeof(buf), "GDX533C-%08X", chipID_);
-        return buf;
-    }
-    return staticDescriptor().serialFallback;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "GDX533C-%08X", chipID_);
+    return buf;
 }
 
 std::string NTIDGoodix533cSensor::statusSummary() const {
@@ -860,18 +852,7 @@ bool NTIDGoodix533cSensor::startMatch(uint64_t opId,
     if (!open_.load())
         return failWith(errorOut, "Goodix 533C sensor is not open");
 
-    std::vector<MatchGallerySlot> decoded;
-    decoded.reserve(gallery.size());
-    for (const NTIDIdentityBlob &item : gallery) {
-        if (item.data.empty())
-            continue;
-        MatchGallerySlot slot {};
-        if (!matcher_.deserializeTemplate(item.data.data(), item.data.size(), slot.tmpl))
-            continue;
-        slot.uid = item.uid;
-        memcpy(slot.uuid, item.uuid, 16);
-        decoded.push_back(std::move(slot));
-    }
+    std::vector<NTIDMilanGallerySlot> decoded = milanSession_.decodeGallery(gallery);
 
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
@@ -955,7 +936,7 @@ bool NTIDGoodix533cSensor::handleControlCommand(const std::string &cmd, const st
             frameCopy = lastFrame_;
         }
         std::vector<uint8_t> imageU8;
-        if (!matcher_.renderPreviewU8(frameCopy, imageU8)) {
+        if (!milanSession_.matcher().renderPreviewU8(frameCopy, imageU8)) {
             replyOut = "error: no captured frame available or preview failed\n";
             return true;
         }
@@ -984,104 +965,31 @@ void NTIDGoodix533cSensor::processCapturedFrame(CaptureMode mode, uint64_t captu
         lastFrame_ = frame;
     }
 #endif
-    if (capturedOpId == 0 || activeOpId_.load() != capturedOpId)
-        return;
+    std::function<void(const std::string &)> logFn;
+    if (options_.verbose)
+        logFn = [this](const std::string &msg) { logMsg("%s", msg.c_str()); };
 
-    NTIDQualityReport quality {};
     if (mode == CaptureMode::Enroll) {
-        if (workerEnrollOpId_ != capturedOpId) {
-            pendingEnrollTemplate_ = NTIDTemplateData {};
-            workerEnrollOpId_ = capturedOpId;
-        }
-        if (!matcher_.enrollFrame(pendingEnrollTemplate_, frame, &quality)) {
-            if (options_.verbose)
-                logMsg("enroll sample rejected: %s (cov=%.2f q=%.2f rec=%u)",
-                       quality.rejectReason.empty() ? "retry" : quality.rejectReason.c_str(),
-                       quality.coverageRatio,
-                       quality.coherence,
-                       quality.keypointCount);
-            if (activeOpId_.load() == capturedOpId && callbacks_.onCaptureFeedback) {
-                NTIDCaptureFeedback fb = (quality.coverageRatio < 0.35f) ? NTIDCaptureFeedback::InsufficientArea
-                                                                         : NTIDCaptureFeedback::PoorQuality;
-                callbacks_.onCaptureFeedback(capturedOpId, fb);
-            }
-            return;
-        }
-        if (activeOpId_.load() != capturedOpId)
-            return;
-
-        const uint32_t target =
-            staticDescriptor().enrollSamples ? staticDescriptor().enrollSamples : matcher_.recommendedEnrollSamples();
-        const uint32_t count = pendingEnrollTemplate_.sampleCount;
-        if (callbacks_.onEnrollProgress)
-            callbacks_.onEnrollProgress(capturedOpId, count, target);
-
-        if (count >= target) {
-            std::vector<uint8_t> serialized;
-            bool ok = matcher_.finalizeEnroll(pendingEnrollTemplate_) &&
-                      matcher_.serializeTemplate(pendingEnrollTemplate_, serialized) &&
-                      !serialized.empty();
-            pendingEnrollTemplate_ = NTIDTemplateData {};
-            {
-                std::lock_guard<std::mutex> lock(stateMutex_);
-                if (activeOpId_.load() == capturedOpId)
-                    requestedMode_.store(CaptureMode::Idle);
-            }
-            if (ok) {
-                if (callbacks_.onEnrollCompleted)
-                    callbacks_.onEnrollCompleted(capturedOpId, serialized);
-            } else {
-                if (callbacks_.onEnrollFailed)
-                    callbacks_.onEnrollFailed(capturedOpId, "failed to finalize Milan template");
-            }
-        }
+        auto disarm = [this, capturedOpId]() {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            if (activeOpId_.load() == capturedOpId)
+                requestedMode_.store(CaptureMode::Idle);
+        };
+        milanSession_.handleEnrollFrame(
+            capturedOpId, activeOpId_, staticDescriptor().enrollSamples, frame, callbacks_, disarm, logFn);
         return;
     }
 
     if (mode == CaptureMode::Match) {
-        if (workerMatchOpId_ != capturedOpId) {
+        auto loadGallery = [this, capturedOpId](std::vector<NTIDMilanGallerySlot> &out, bool &adaptive) {
             std::lock_guard<std::mutex> lock(stateMutex_);
             if (activeOpId_.load() != capturedOpId)
-                return;
-            workerGallery_ = activeGallery_;
-            workerAllowAdaptive_ = allowAdaptiveUpdate_;
-            workerMatchOpId_ = capturedOpId;
-        }
-
-        std::vector<NTIDGalleryEntry> galleryView;
-        galleryView.reserve(workerGallery_.size());
-        for (MatchGallerySlot &slot : workerGallery_) {
-            NTIDGalleryEntry entry {};
-            entry.uid = slot.uid;
-            memcpy(entry.uuid, slot.uuid, 16);
-            entry.tmpl = &slot.tmpl;
-            galleryView.push_back(entry);
-        }
-
-        NTIDMatchResult m = matcher_.matchFrame(frame, galleryView, workerAllowAdaptive_, &quality);
-        if (activeOpId_.load() != capturedOpId)
-            return;
-
-        if (options_.verbose)
-            logMsg("match verify matched=%d score=%.3f inliers=%u gallery=%zu",
-                   m.matched ? 1 : 0,
-                   m.score,
-                   m.inliers,
-                   galleryView.size());
-
-        if (m.matched &&
-            m.matchedGalleryIndex >= 0 &&
-            static_cast<size_t>(m.matchedGalleryIndex) < workerGallery_.size()) {
-            MatchGallerySlot &hit = workerGallery_[static_cast<size_t>(m.matchedGalleryIndex)];
-            std::vector<uint8_t> updatedBlob;
-            if (m.templateUpdated)
-                (void)matcher_.serializeTemplate(hit.tmpl, updatedBlob);
-            if (callbacks_.onMatchResult)
-                callbacks_.onMatchResult(capturedOpId, hit.uid, hit.uuid, updatedBlob.empty() ? nullptr : &updatedBlob);
-        } else {
-            if (callbacks_.onNoMatch)
-                callbacks_.onNoMatch(capturedOpId);
-        }
+                return false;
+            out = activeGallery_;
+            adaptive = allowAdaptiveUpdate_;
+            return true;
+        };
+        milanSession_.handleMatchFrame(capturedOpId, activeOpId_, loadGallery, frame, callbacks_, logFn);
     }
 }
 

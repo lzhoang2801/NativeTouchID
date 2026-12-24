@@ -743,7 +743,9 @@ int32_t NTIDBridgeResponder::handleBMCommand(const uint8_t *inBuf,
         return 0;
     }
     case kBMCmdGetModuleSerialNumber: {
-        std::string serial = sensor_ ? sensor_->serialNumber() : std::string("NTID0000000000000001");
+        if (!sensor_)
+            return -1;
+        std::string serial = sensor_->serialNumber();
         size_t len = serial.size() < outCap ? serial.size() : outCap;
         assignBytes(outData, serial.data(), len);
         return 0;
