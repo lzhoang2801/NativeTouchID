@@ -18,6 +18,8 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/file.h>
 
 #include <atomic>
 #include <memory>
@@ -250,8 +252,25 @@ struct NTIDDaemonController {
             return false;
         }
 
-        (void)powerMonitor.start([rawSensor = sensor.get()]() { rawSensor->prepareForSleep(); },
-                                 [rawSensor = sensor.get()]() { rawSensor->handleWake(); });
+        // Sleep dong DONG BO; wake dispatch sang lifecycleQueue de serialize voi
+        // activateSession()/handleMatched() (truoc day 2 duong cung open -> ExclusiveAccess).
+        // KHONG capture con tro cam bien: deactivateSession() co the reset() no
+        // bat cu luc nao -> con tro chet -> "mutex lock failed: Invalid argument".
+        // Luon lay sensor hien tai qua controller, va chay tren lifecycleQueue.
+        NTIDDaemonController *ctrlSelf = this;
+        (void)powerMonitor.start(
+            [ctrlSelf]() {
+                if (ctrlSelf->sessionActive && ctrlSelf->sensor)
+                    ctrlSelf->sensor->prepareForSleep();
+            },
+            [ctrlSelf]() {
+                dispatch_async(ctrlSelf->lifecycleQueue, ^{
+                    if (!ctrlSelf->sessionActive || !ctrlSelf->sensor)
+                        ctrlSelf->scanExistingSensors();
+                    else
+                        ctrlSelf->sensor->handleWake();
+                });
+            });
 
         IOReturn availRet = kernelClient->setAvailability(true, 1U);
         if (availRet != kIOReturnSuccess) {
@@ -341,20 +360,52 @@ struct NTIDDaemonController {
 
     void handleTerminated(io_iterator_t iter) {
         bool detachedActive = false;
+        uint64_t terminatedID = 0;
         io_service_t svc = IO_OBJECT_NULL;
         while ((svc = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
             uint64_t entryID = 0;
             (void)IORegistryEntryGetRegistryEntryID(svc, &entryID);
             IOObjectRelease(svc);
-            if (sessionActive && entryID != 0 && entryID == activeEntryID)
+            if (sessionActive && entryID != 0 && entryID == activeEntryID) {
                 detachedActive = true;
+                terminatedID = entryID;
+            }
         }
-        if (detachedActive) {
-            if (cfg.verbose)
-                fprintf(stderr, "[ntid] sensor '%s' detached; entering standby\n", activeDriverID.c_str());
-            deactivateSession();
-            scanExistingSensors();
+        if (!detachedActive)
+            return;
+
+        // Notification co the la he qua cua chinh minh (close/reboot cam bien):
+        // kiem tra lai registry, neu dung entryID do VAN CON thi khong teardown.
+        bool sameStillThere = false;
+        for (const auto &w : watches) {
+            CFRef<CFMutableDictionaryRef> md = createUSBDeviceMatching(w->vendorID, w->productID);
+            if (!md)
+                continue;
+            io_iterator_t it = IO_OBJECT_NULL;
+            if (IOServiceGetMatchingServices(kIOMainPortDefault, md.release(), &it) != KERN_SUCCESS ||
+                it == IO_OBJECT_NULL)
+                continue;
+            io_service_t s2 = IO_OBJECT_NULL;
+            while ((s2 = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+                uint64_t id2 = 0;
+                (void)IORegistryEntryGetRegistryEntryID(s2, &id2);
+                IOObjectRelease(s2);
+                if (id2 == terminatedID)
+                    sameStillThere = true;
+            }
+            IOObjectRelease(it);
+            if (sameStillThere)
+                break;
         }
+        if (sameStillThere) {
+            fprintf(stderr, "[ntid] terminated id=%llu nhung device van con - bo qua teardown\n",
+                    (unsigned long long)terminatedID);
+            return;
+        }
+
+        fprintf(stderr, "[ntid] sensor '%s' detached; entering standby\n", activeDriverID.c_str());
+        deactivateSession();
+        scanExistingSensors();
     }
 
     static void onServiceMatched(void *refCon, io_iterator_t iter) {
@@ -496,6 +547,17 @@ static void printUsage(const char *prog) {
 }
 
 int main(int argc, char *argv[]) {
+    {   // singleton: giu lock suot vong doi process (chong 2 instance cung giu USB)
+        int lf = open("/var/run/ntidd.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (lf < 0) { fprintf(stderr, "[ntid:error] khong mo duoc /var/run/ntidd.lock\n"); return 1; }
+        int t = 0;
+        while (flock(lf, LOCK_EX | LOCK_NB) != 0) {
+            if (++t > 100) { fprintf(stderr, "[ntid:error] instance khac dang chay (flock)\n"); return 75; }
+            usleep(100000);
+        }
+    }
+    fprintf(stderr, "[ntid] pid=%d start\n", (int)getpid());
+
     NTIDResponderConfig cfg {};
     cfg.verbose = false;
 

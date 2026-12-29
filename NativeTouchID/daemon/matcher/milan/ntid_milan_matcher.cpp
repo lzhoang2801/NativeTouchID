@@ -7,7 +7,7 @@
 
 #include "ntid_milan_matcher.hpp"
 
-#include <libdeflate.h>
+#include "compat/libdeflate.h"   // 1.0.1: header nam canh file, project khong co header path
 #include <mutex>
 #include <string.h>
 

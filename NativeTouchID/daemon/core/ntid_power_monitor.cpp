@@ -66,6 +66,12 @@ void NTIDPowerMonitor::powerCallback(void *refCon, io_service_t, natural_t messa
             self->onWillSleep_();
         IOAllowPowerChange(self->rootPort_, reinterpret_cast<intptr_t>(messageArgument));
         break;
+    case kIOMessageSystemWillPowerOn:
+        // Wake sớm: thiết bị USB chưa resume xong nhưng ntidd có thể bắt đầu dò
+        // ngay trong nền, xong trước khi màn hình sáng.
+        if (self->onHasPoweredOn_)
+            self->onHasPoweredOn_();
+        break;
     case kIOMessageSystemHasPoweredOn:
         if (self->onHasPoweredOn_)
             self->onHasPoweredOn_();
