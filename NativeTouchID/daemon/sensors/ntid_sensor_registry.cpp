@@ -11,6 +11,7 @@
 
 #include "elan/ntid_elan_moc.hpp"
 #include "elan/ntid_elan_usb.hpp"
+#include "elan70/ntid_elan70.hpp"
 #include "goodix533c/ntid_sensor_goodix533c.hpp"
 #include "goodixmoc/ntid_goodix_moc.hpp"
 #include "gxfp5a8b/ntid_gxfp5a8b.hpp"
@@ -24,6 +25,7 @@ NTIDSensorRegistry::NTIDSensorRegistry() { registerBuiltInDrivers(); }
 
 void NTIDSensorRegistry::registerBuiltInDrivers() {
     registerDriver(NTIDElanMocSensor::staticDescriptor(), []() { return std::make_unique<NTIDElanMocSensor>(); });
+    registerDriver(NTIDElan70Sensor::staticDescriptor(), []() { return std::make_unique<NTIDElan70Sensor>(); });
     registerDriver(NTIDElanUSBSensor::staticDescriptor(), []() { return std::make_unique<NTIDElanUSBSensor>(); });
     registerDriver(NTIDGoodix533cSensor::staticDescriptor(), []() { return std::make_unique<NTIDGoodix533cSensor>(); });
     registerDriver(NTIDGoodixMocSensor::staticDescriptor(), []() { return std::make_unique<NTIDGoodixMocSensor>(); });
