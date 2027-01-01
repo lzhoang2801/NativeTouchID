@@ -25,6 +25,7 @@ static constexpr uint8_t kElanEpCmdIn = 0x83U;
 static constexpr uint8_t kCmdGetDim[2] {0x00U, 0x0CU};
 static constexpr uint8_t kCmdGetFwVer[2] {0x40U, 0x19U};
 static constexpr uint8_t kCmdActivate0907[2] {0x40U, 0x2AU};
+static constexpr uint8_t kCmdTriggerImage[2] {0x40U, 0x13U};
 static constexpr uint8_t kCmdGetImage[2] {0x00U, 0x09U};
 static constexpr uint8_t kCmdGetCalibStatus[2] {0x40U, 0x23U};
 static constexpr uint8_t kCmdGetCalibMean[2] {0x40U, 0x24U};
@@ -40,12 +41,20 @@ static constexpr uint32_t kEnrollTargetSamples = 10U;
 static constexpr uint32_t kFingerSettleUs = 35000U;
 static constexpr uint32_t kMinContactDeltaMean = 180U;
 
+static constexpr uint32_t kPressBgFrames = 12U;
+static constexpr uint32_t kPressCaptureFrames = 3U;
+static constexpr uint32_t kPressTouchPixelDelta = 1200U;
+static constexpr uint32_t kPressTouchDownPct = 12U;
+static constexpr uint32_t kPressTouchHoldPct = 8U;
+static constexpr uint32_t kPressTouchLiftPct = 6U;
+static constexpr uint32_t kPressPollIntervalUs = 12000U;
+
 static const uint16_t kElanProductIDs[] {
     0x0903U, 0x0907U, 0x0C01U, 0x0C02U, 0x0C03U, 0x0C04U, 0x0C05U, 0x0C06U, 0x0C07U, 0x0C08U, 0x0C09U, 0x0C0AU, 0x0C0BU,
     0x0C0CU, 0x0C0DU, 0x0C0EU, 0x0C0FU, 0x0C10U, 0x0C11U, 0x0C12U, 0x0C13U, 0x0C14U, 0x0C15U, 0x0C16U, 0x0C17U, 0x0C18U,
     0x0C19U, 0x0C1AU, 0x0C1BU, 0x0C1CU, 0x0C1DU, 0x0C1EU, 0x0C1FU, 0x0C20U, 0x0C21U, 0x0C22U, 0x0C23U, 0x0C24U, 0x0C25U,
     0x0C26U, 0x0C27U, 0x0C28U, 0x0C29U, 0x0C2AU, 0x0C2BU, 0x0C2CU, 0x0C2DU, 0x0C2EU, 0x0C2FU, 0x0C30U, 0x0C31U, 0x0C32U,
-    0x0C33U, 0x0C3DU, 0x0C42U, 0x0C4BU, 0x0C4DU, 0x0C4FU, 0x0C58U, 0x0C63U, 0x0C6EU,
+    0x0C33U, 0x0C3DU, 0x0C42U, 0x0C4BU, 0x0C4DU, 0x0C4FU, 0x0C58U, 0x0C63U, 0x0C6EU, 0x0C70U,
 };
 
 static bool isSupportedElanPID(uint16_t pid) {
@@ -93,6 +102,15 @@ static void normalizeThirds(const std::vector<uint16_t> &diff16, std::vector<uin
     }
 }
 
+static uint32_t frameMean16(const std::vector<uint16_t> &frame) {
+    if (frame.empty())
+        return 0;
+    uint64_t sum = 0;
+    for (uint16_t px : frame)
+        sum += px;
+    return static_cast<uint32_t>(sum / frame.size());
+}
+
 static uint32_t frameDiffMean(const std::vector<uint16_t> &a, const std::vector<uint16_t> &b) {
     if (a.empty() || a.size() != b.size())
         return 0;
@@ -116,6 +134,8 @@ uint32_t NTIDElanUSBSensor::quirksForProduct(uint16_t productID) {
         return kQuirk0C42;
     case 0x0C58U:
         return kQuirk0C58;
+    case 0x0C70U:
+        return kQuirkPressPolling;
     default:
         return kQuirkNone;
     }
@@ -230,6 +250,12 @@ bool NTIDElanUSBSensor::readRawFrame(std::vector<uint16_t> &out16, std::string *
         return false;
     }
 
+    if ((quirks_ & kQuirkPressPolling) != 0U) {
+        uint8_t st = 0;
+        if (!sendCmd(kCmdTriggerImage, &st, 1U, kCmdTimeoutMs, nullptr, errorOut))
+            return false;
+    }
+
     if (!usb_.bulkWrite(kCmdGetImage, sizeof(kCmdGetImage), kCmdTimeoutMs, errorOut))
         return false;
 
@@ -261,7 +287,56 @@ bool NTIDElanUSBSensor::readRawFrame(std::vector<uint16_t> &out16, std::string *
     return true;
 }
 
+bool NTIDElanUSBSensor::frameHasTouch(const std::vector<uint16_t> &frame, uint32_t minCoveragePct) const {
+    if (frame.empty() || frame.size() != background_.size())
+        return false;
+    size_t covered = 0;
+    for (size_t i = 0; i < frame.size(); i++) {
+        if (frame[i] > background_[i] &&
+            static_cast<uint32_t>(frame[i] - background_[i]) >= kPressTouchPixelDelta) {
+            covered++;
+        }
+    }
+    return covered * 100U >= frame.size() * minCoveragePct;
+}
+
 bool NTIDElanUSBSensor::captureBackground(std::string *errorOut) {
+    if ((quirks_ & kQuirkPressPolling) != 0U) {
+        const size_t pixelCount = static_cast<size_t>(width_) * static_cast<size_t>(height_);
+        const bool hadCleanBg = (background_.size() == pixelCount);
+        const uint32_t oldBgMean = hadCleanBg ? frameMean16(background_) : 0U;
+
+        std::vector<uint64_t> sum(pixelCount, 0);
+        std::vector<uint16_t> frame;
+        for (uint32_t i = 0; i < kPressBgFrames; i++) {
+            if (!readRawFrame(frame, errorOut))
+                return false;
+            if (frame.size() != pixelCount)
+                return false;
+            for (size_t j = 0; j < pixelCount; j++)
+                sum[j] += frame[j];
+            if (i + 1U < kPressBgFrames)
+                usleep(5000U);
+        }
+        std::vector<uint16_t> cand(pixelCount, 0);
+        for (size_t j = 0; j < pixelCount; j++)
+            cand[j] = static_cast<uint16_t>(sum[j] / kPressBgFrames);
+        const uint32_t candMean = frameMean16(cand);
+
+        // Guard against calibrating while a finger is resting on a power-button sensor
+        // (e.g. during post-wake re-init right after unlocking).
+        if (hadCleanBg && (frameHasTouch(cand, kPressTouchLiftPct) || candMean > oldBgMean + 350U)) {
+            logMsg("touch detected during background calibration (candMean=%u vs bgMean=%u); preserving previous background",
+                   candMean,
+                   oldBgMean);
+            return true;
+        }
+
+        background_ = std::move(cand);
+        logMsg("press-polling background calibrated (%u frames, bgMean=%u)", kPressBgFrames, candMean);
+        return true;
+    }
+
     std::vector<uint16_t> bg;
     if (!readRawFrame(bg, errorOut))
         return false;
@@ -272,6 +347,9 @@ bool NTIDElanUSBSensor::captureBackground(std::string *errorOut) {
 bool NTIDElanUSBSensor::runCalibrationIfSupported(std::string *errorOut) {
     if (!captureBackground(errorOut))
         return false;
+
+    if ((quirks_ & kQuirkPressPolling) != 0U)
+        return true;
 
     const bool supportsCalib = ((quirks_ & kQuirk0C42) != 0U) || (fwVersion_ >= kMinCalibrationFw);
     if (!supportsCalib)
@@ -339,12 +417,16 @@ bool NTIDElanUSBSensor::initHardware(std::string *errorOut) {
     usb_.drainAltInEndpoint(40U, 8U);
     sendStopCmd();
 
-    uint8_t fwBuf[2] {};
-    if (!sendCmd(kCmdGetFwVer, fwBuf, sizeof(fwBuf), kCmdTimeoutMs, nullptr, errorOut)) {
-        usb_.close();
-        return false;
+    if ((quirks_ & kQuirkPressPolling) != 0U) {
+        fwVersion_ = 0U;
+    } else {
+        uint8_t fwBuf[2] {};
+        if (!sendCmd(kCmdGetFwVer, fwBuf, sizeof(fwBuf), kCmdTimeoutMs, nullptr, errorOut)) {
+            usb_.close();
+            return false;
+        }
+        fwVersion_ = static_cast<uint16_t>((static_cast<uint16_t>(fwBuf[0]) << 8) | fwBuf[1]);
     }
-    fwVersion_ = static_cast<uint16_t>((static_cast<uint16_t>(fwBuf[0]) << 8) | fwBuf[1]);
 
     uint8_t dimBuf[4] {};
     if (!sendCmd(kCmdGetDim, dimBuf, sizeof(dimBuf), kCmdTimeoutMs, nullptr, errorOut)) {
@@ -396,6 +478,52 @@ void NTIDElanUSBSensor::shutdownHardware() {
 
 bool NTIDElanUSBSensor::waitForFingerDown(uint64_t opId, bool &recalibrateNeeded, std::string *errorOut) {
     recalibrateNeeded = false;
+
+    if ((quirks_ & kQuirkPressPolling) != 0U) {
+        std::vector<uint16_t> probe16;
+        std::vector<uint32_t> healSum;
+        uint32_t healCount = 0;
+        uint32_t bgMean = frameMean16(background_);
+        while (!stopWorker_.load() && !sleepRequested_.load() && activeOpId_.load() == opId) {
+            std::string err;
+            if (!readRawFrame(probe16, &err)) {
+                if (errorOut)
+                    *errorOut = err;
+                return false;
+            }
+            if (frameHasTouch(probe16, kPressTouchDownPct))
+                return true;
+
+            // Self-heal if initial calibration happened while a finger was touching the sensor:
+            // touching always raises pixel values on ELAN capacitive sensors, so sustained lower
+            // empty frames indicate a cleaner baseline.
+            if (probe16.size() == background_.size() && !probe16.empty() &&
+                !frameHasTouch(probe16, kPressTouchLiftPct)) {
+                uint32_t probeMean = frameMean16(probe16);
+                if (probeMean + 300U < bgMean) {
+                    if (healCount == 0)
+                        healSum.assign(probe16.size(), 0);
+                    for (size_t i = 0; i < probe16.size(); i++)
+                        healSum[i] += probe16[i];
+                    if (++healCount >= 3U) {
+                        for (size_t i = 0; i < background_.size(); i++)
+                            background_[i] = static_cast<uint16_t>(healSum[i] / healCount);
+                        uint32_t newMean = frameMean16(background_);
+                        logMsg("press-polling background self-healed (bgMean %u -> %u)", bgMean, newMean);
+                        bgMean = newMean;
+                        healCount = 0;
+                    }
+                } else {
+                    healCount = 0;
+                }
+            } else {
+                healCount = 0;
+            }
+            usleep(kPressPollIntervalUs);
+        }
+        return false;
+    }
+
     usb_.drainInEndpoint(15U, 4U);
     (void)usb_.bulkWrite(kCmdLedOn, sizeof(kCmdLedOn), kCmdTimeoutMs);
 
@@ -435,6 +563,23 @@ void NTIDElanUSBSensor::waitForFingerLift(uint64_t opId) {
     if (opId != 0 && activeOpId_.load() != opId)
         return;
 
+    if ((quirks_ & kQuirkPressPolling) != 0U) {
+        usleep(40000U);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+        while (!stopWorker_.load() && !sleepRequested_.load() && std::chrono::steady_clock::now() < deadline) {
+            if (opId != 0 && activeOpId_.load() != opId)
+                break;
+            std::vector<uint16_t> probe16;
+            if (!readRawFrame(probe16))
+                break;
+            if (!frameHasTouch(probe16, kPressTouchLiftPct))
+                break;
+            usleep(40000U);
+        }
+        sendStopCmd();
+        return;
+    }
+
     usleep(60000U);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1800);
     while (!stopWorker_.load() && !sleepRequested_.load() && std::chrono::steady_clock::now() < deadline) {
@@ -454,12 +599,41 @@ void NTIDElanUSBSensor::waitForFingerLift(uint64_t opId) {
 bool NTIDElanUSBSensor::captureNormalizedFrame(NTIDGrayFrame &frameOut, bool &weakContactOut, std::string *errorOut) {
     weakContactOut = false;
     std::vector<uint16_t> raw16;
-    if (!readRawFrame(raw16, errorOut))
-        return false;
-    if (background_.size() != raw16.size()) {
-        if (errorOut)
-            *errorOut = "ELAN background reference frame is not calibrated";
-        return false;
+
+    if ((quirks_ & kQuirkPressPolling) != 0U) {
+        const size_t pixelCount = static_cast<size_t>(width_) * static_cast<size_t>(height_);
+        if (background_.size() != pixelCount) {
+            if (errorOut)
+                *errorOut = "ELAN background reference frame is not calibrated";
+            return false;
+        }
+        std::vector<uint32_t> sum(pixelCount, 0);
+        uint32_t used = 0;
+        std::vector<uint16_t> frame;
+        for (uint32_t i = 0; i < kPressCaptureFrames; i++) {
+            if (!readRawFrame(frame, errorOut))
+                return false;
+            if (!frameHasTouch(frame, kPressTouchHoldPct))
+                break;
+            for (size_t j = 0; j < pixelCount; j++)
+                sum[j] += frame[j];
+            used++;
+        }
+        if (used == 0) {
+            weakContactOut = true;
+            return true;
+        }
+        raw16.resize(pixelCount);
+        for (size_t j = 0; j < pixelCount; j++)
+            raw16[j] = static_cast<uint16_t>(sum[j] / used);
+    } else {
+        if (!readRawFrame(raw16, errorOut))
+            return false;
+        if (background_.size() != raw16.size()) {
+            if (errorOut)
+                *errorOut = "ELAN background reference frame is not calibrated";
+            return false;
+        }
     }
 
     std::vector<uint16_t> sub(raw16.size(), 0);
@@ -600,7 +774,8 @@ void NTIDElanUSBSensor::cancelOperation(uint64_t opId) {
     if (opId == 0 || activeOpId_.load() == opId) {
         activeOpId_.store(0);
         activeMode_.store(OpMode::Idle);
-        usb_.abortTransfers();
+        if ((quirks_ & kQuirkPressPolling) == 0U)
+            usb_.abortTransfers();
         opCv_.notify_all();
     }
 }

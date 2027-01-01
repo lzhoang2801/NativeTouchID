@@ -68,7 +68,8 @@ private:
         kQuirk0907 = 1U << 0,
         kQuirkNotRotated = 1U << 1,
         kQuirk0C42 = 1U << 2,
-        kQuirk0C58 = 1U << 3
+        kQuirk0C58 = 1U << 3,
+        kQuirkPressPolling = 1U << 4
     };
 
     static uint32_t quirksForProduct(uint16_t productID);
@@ -84,6 +85,7 @@ private:
                  bool *timedOut = nullptr,
                  std::string *errorOut = nullptr);
     bool readRawFrame(std::vector<uint16_t> &out16, std::string *errorOut = nullptr);
+    bool frameHasTouch(const std::vector<uint16_t> &frame, uint32_t minCoveragePct) const;
     bool captureBackground(std::string *errorOut = nullptr);
     bool runCalibrationIfSupported(std::string *errorOut = nullptr);
     bool waitForFingerDown(uint64_t opId, bool &recalibrateNeeded, std::string *errorOut = nullptr);
