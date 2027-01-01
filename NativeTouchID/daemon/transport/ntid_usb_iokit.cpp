@@ -362,6 +362,16 @@ void NTIDUSBDevice::abortAltIn() {
         (void)(*iface_)->AbortPipe(iface_, inAltPipeRef_);
 }
 
+void NTIDUSBDevice::abortInPipe() {
+    if (iface_ && inPipeRef_ != 0)
+        (void)(*iface_)->AbortPipe(iface_, inPipeRef_);
+}
+
+void NTIDUSBDevice::clearStallInPipe() {
+    if (iface_ && inPipeRef_ != 0)
+        (void)(*iface_)->ClearPipeStallBothEnds(iface_, inPipeRef_);
+}
+
 bool NTIDUSBDevice::clearStalls() {
     if (!iface_)
         return false;

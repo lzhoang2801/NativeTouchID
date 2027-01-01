@@ -24,6 +24,7 @@ Supported fingerprint sensors:
 | Driver | Bus / ID | Sensor | Notes |
 |---|---|---|---|
 | `elanmoc` | USB `04F3:0C7D..0CB6` | ELAN USB | Match-on-Chip |
+| `elan70` | USB `04F3:0C70` | ELAN USB | Match-on-Host (raw 80x80 image stream) |
 | `elan` | USB `04F3:0903..0C6E` | ELAN USB | Match-on-Host |
 | `goodix533c` | USB `27C6:533C` | Goodix `GF5288` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK (Windows Hello dual-boot) |
 | `goodixmoc` | USB `27C6:5840`, `6014..6A94` | Goodix USB | Match-on-Chip, power-button shield |

@@ -60,6 +60,8 @@ public:
 
     void abortTransfers();
     void abortAltIn();
+    void abortInPipe();
+    void clearStallInPipe();
     bool clearStalls();
     void drainInEndpoint(uint32_t timeoutMs = 80, uint32_t maxReads = 32);
     void drainAltInEndpoint(uint32_t timeoutMs = 80, uint32_t maxReads = 32);
