@@ -39,7 +39,8 @@ public:
               uint8_t bulkOutAddr,
               uint8_t bulkInAddr,
               std::string *errorOut = nullptr,
-              uint8_t bulkInAltAddr = 0);
+              uint8_t bulkInAltAddr = 0,
+              uint8_t interruptInAddr = 0);
 
     void close();
     bool isOpen() const { return iface_ != nullptr; }
@@ -57,6 +58,13 @@ public:
                      uint32_t timeoutMs,
                      bool *timedOut = nullptr,
                      std::string *errorOut = nullptr);
+    bool interruptRead(uint8_t *buffer,
+                       size_t capacity,
+                       size_t &bytesRead,
+                       uint32_t timeoutMs,
+                       bool *timedOut = nullptr,
+                       std::string *errorOut = nullptr);
+    void abortInterruptRead();
 
     void abortTransfers();
     void abortAltIn();
@@ -70,12 +78,14 @@ public:
     uint16_t maxPacketOut() const { return maxPacketOut_; }
     uint16_t maxPacketIn() const { return maxPacketIn_; }
     uint16_t maxPacketInAlt() const { return maxPacketInAlt_; }
+    uint16_t maxPacketInterrupt() const { return maxPacketInterrupt_; }
 
 private:
     bool bindInterfacePipes(uint8_t interfaceNumber,
                             uint8_t bulkOutAddr,
                             uint8_t bulkInAddr,
                             uint8_t bulkInAltAddr,
+                            uint8_t interruptInAddr,
                             int maxAttempts,
                             std::string *errorOut);
     bool readFromPipe(uint8_t pipeRef,
@@ -94,9 +104,11 @@ private:
     uint8_t outPipeRef_ {0};
     uint8_t inPipeRef_ {0};
     uint8_t inAltPipeRef_ {0};
+    uint8_t interruptInPipeRef_ {0};
     uint16_t maxPacketOut_ {64};
     uint16_t maxPacketIn_ {64};
     uint16_t maxPacketInAlt_ {64};
+    uint16_t maxPacketInterrupt_ {8};
 };
 
 #endif

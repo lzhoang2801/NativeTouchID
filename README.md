@@ -3,7 +3,7 @@
 A [Lilu](https://github.com/acidanthera/Lilu) plugin providing native macOS Touch ID support for third-party fingerprint sensors on macOS.
 
 > [!WARNING]
-> Unlike Apple's Touch ID, NativeTouchID runs fingerprint matching and stores templates and the sensor PSK on the host under `root` (`0700`/`0600`) without a hardware Secure Enclave, so it cannot protect against a compromised `root` account or unencrypted offline disk access. Enabling **FileVault** is strongly recommended, and any leftover `.dpapi` or `.psk` files on Windows or external media should be deleted after setup.
+> Unlike Apple's Touch ID, NativeTouchID has no hardware Secure Enclave. Match-on-Host drivers store fingerprint templates and the sensor PSK on the host under `root` (`0700`/`0600`); Match-on-Chip drivers keep biometric templates in the sensor and store their identity mappings on the host. Enabling **FileVault** is strongly recommended, and any leftover `.dpapi` or `.psk` files on Windows or external media should be deleted after setup.
 >
 > This project is provided as-is for convenience and interoperability. Use it at your own risk, and do not rely on it for high-security environments.
 
@@ -28,6 +28,7 @@ Supported fingerprint sensors:
 | `goodix533c` | USB `27C6:533C` | Goodix `GF5288` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK (Windows Hello dual-boot) |
 | `goodixmoc` | USB `27C6:5840`, `6014..6A94` | Goodix USB | Match-on-Chip, power-button shield |
 | `gxfp5a8b` | SPI `ACPI\GXFP5A8B` | Goodix `GF3268` / `GM168SEC` | Match-on-Host (Milan), TLS 1.2-PSK, sensor pairing |
+| `synaptics` | USB `06CB:00DF` | Synaptics `FS7604` | Match-on-Chip, templates remain in sensor |
 
 #### Boot Arguments
 - `-ntidoff` to disable NativeTouchID
